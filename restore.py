@@ -26,13 +26,13 @@ EXPECTED['Liftoff-Dev/tools/nxshader/xlate_host/dmsh_xlate_host.dll'] = 'aa95727
 EXPECTED['OrbTools/art/orbitals-cover.png'] = '722fac14e1c2da1d3c4fec1d2063ab07ac28582642ae4bc6746b49668e6f3f28'
 EXPECTED['OrbTools/art/xbox_l.bgra'] = '4b0368d2a75fdc601bfef4ab774873091ff2c06190fa821f47768417d58d4368'
 EXPECTED['OrbTools/art/xbox_r.bgra'] = '6fb0fc30821f9190d7bb35aa3f7163b62a787fb4515b3a5d94314849e832deb3'
-KIT_SIZE = 258199089
-KIT_SHA = '9d758a12c52f10e8714323b0358e239cf709ed27811d3dc19f2d007390b2c368'
+KIT_SIZE = 258202590
+KIT_SHA = 'c01a1cfa3d6ba5bc318b95eec98b511b3a27bd83f5cbad50a7cf97caab06e2e4'
 
 
 def restore(executable):
     expected, name = (ROOT / 'SHA256SUMS.txt').read_text('ascii').strip().split()
-    if name != 'Witchware.exe' or executable.stat().st_size != 261836800:
+    if name != 'Witchware.exe' or executable.stat().st_size != 261842432:
         raise SystemExit('Use Witchware.exe from the release matching this checkout.')
     data = executable.read_bytes()
     if sha256(data).hexdigest() != expected:

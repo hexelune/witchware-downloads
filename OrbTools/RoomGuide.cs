@@ -162,7 +162,7 @@ internal sealed partial class OrbitalsPC {
     }
 
     Label sheetStep,sheetTime,sheetMain,sheetNote;
-    bool roomDetails,roomWarning,pairReceiptSent;
+    bool roomDetails,roomWarning,pairReceiptSent,roomResuming;
     System.Windows.Forms.Timer roomTimer;
     System.Diagnostics.Stopwatch roomAge=new System.Diagnostics.Stopwatch();
     string roomPhase="";
@@ -234,7 +234,7 @@ internal sealed partial class OrbitalsPC {
         roomTimer.Stop();roomAge.Reset();
         RevokeInvite();
         if(roomDetails)LayoutLog(false);
-        roomDetails=roomWarning=pairReceiptSent=false;
+        roomDetails=roomWarning=pairReceiptSent=roomResuming=false;
         roomLog.Width=248;
         roomSheet.Visible=roomLog.Visible=false;
         roomPhase="";
@@ -258,6 +258,15 @@ internal sealed partial class OrbitalsPC {
         else roomSheet.BringToFront();
         telemetry.Visible=roomDetails && roomPhase=="start" && telemetry.Text.Length>0;
     }
+    string VerificationStep {get{return roomResuming?"2 из 3   ·   Восстановление":"2 из 3   ·   Проверка";}}
+    bool RoomRecovery(bool pending) {
+        // The same room and digits remain valid. Preserve the open log and consent controls.
+        if(roomResuming==pending || (roomPhase!="versions" && roomPhase!="peer" &&
+            roomPhase!="digits" && roomPhase!="check"))return false;
+        roomResuming=pending;
+        sheetStep.Text=VerificationStep;
+        return true;
+    }
     void RoomStep(string phase) {
         if(!working || !RelayRoom || preparingForPlay || roomCancelled)return;
         bool host=action=="web-host";
@@ -275,7 +284,7 @@ internal sealed partial class OrbitalsPC {
         roomSheet.Invalidate();
         roomLog.BringToFront();
         roomCopy.Visible=roomDiscord.Visible=roomOK.Visible=false;
-        if(phase=="search")telemetry.Text="";
+        if(phase=="search"){telemetry.Text="";roomResuming=false;}
         AcceptButton=null;
         sheetMain.Font=phase=="digits"?pair.Font:title.Font;
         sheetMain.ForeColor=phase=="digits"?Gold:Pale;
@@ -311,34 +320,35 @@ internal sealed partial class OrbitalsPC {
             sheetNote.Text=host?"Оставьте комнату открытой. Новое приглашение не нужно.":"Дождитесь ответа. Вводить код ещё раз не нужно.";
         } else if(phase=="peer"){
             title.Text="Напарник найден";
-            hint.Text="Ответ отправлен. Жду, когда напарник будет готов к сверке.";
-            sheetStep.Text="2 из 3   ·   Проверка";
-            sheetMain.Text="Ждём цифры у напарника";
-            sheetNote.Text="Цифры появятся здесь, когда откроются у напарника. Подтверждение придёт автоматически. Сверьте цифры голосом.";
+            hint.Text="Жду сигнала от лаунчера напарника, что у него появились цифры.";
+            sheetStep.Text=VerificationStep;
+            sheetMain.Text="Ждём напарника";
+            sheetNote.Text="Когда увидите цифры, сверьте их голосом. Если все шесть совпадают, нажмите «Цифры совпадают».";
         } else if(phase=="versions"){
             title.Text="Напарник найден";
             hint.Text="Сверяем версии игры и моды. Это может занять до 30 секунд. Повторно отправлять приглашение не нужно.";
-            sheetStep.Text="2 из 3   ·   Проверка";
+            sheetStep.Text=VerificationStep;
             sheetMain.Text="Сверяем версии…";
-            sheetNote.Text="Через несколько секунд здесь появятся цифры для сверки.";
+            sheetNote.Text="После проверки сверьте шесть цифр по голосовой связи.";
         } else if(phase=="digits") {
             title.Text="Сверьте цифры";
             hint.Text="Сравните шесть цифр голосом. Если они разные,\nотмените подключение и создайте новую комнату.";
-            sheetStep.Text="2 из 3   ·   Проверка";
+            sheetStep.Text=VerificationStep;
             sheetTime.Text=host?"Вы ведущий":"Вы напарник";
             sheetMain.Text=pair.Text.Length==6?pair.Text.Insert(3,"  "):pair.Text;
             roomOK.Visible=host && confirming;
             if(host)sheetNote.SetBounds(0,213,AreaW,64);
             sheetNote.Text=roomWarning?"Сборки или моды различаются. Сверьте изменения с напарником перед запуском.":
                 VirtualRoom?"После сверки каждый подтверждает запрос Windows на своём ПК.":
-                host?"Подтверждает только ведущий. У напарника игра запустится автоматически.":"Назовите цифры ведущему. Как только он подтвердит совпадение, игра запустится автоматически.";
+                host?"Только вы подтверждаете совпадение. Затем проверим связь.":"Назовите цифры ведущему. Дождитесь, пока он подтвердит совпадение и начнётся проверка связи.";
             if(roomWarning)sheetNote.ForeColor=Gold;
             if(cancel.Visible)cancel.Select();
         } else if(phase=="check"){
             SetInGame(true);
             title.Text="Проверка связи";
-            hint.Text=VirtualRoom?"Если Windows запрашивает права для Wintun, подтвердите запрос на обоих ПК.":"Цифры совпали. Проверяю обмен игровыми пакетами.";
-            sheetStep.Text="2 из 3   ·   Проверка";
+            hint.Text=VirtualRoom?"Если Windows запрашивает права для Wintun, подтвердите запрос на обоих ПК.":
+                host?"Вы подтвердили совпадение. Проверяю связь с напарником.":"Ведущий подтвердил совпадение. Проверяю связь с ведущим.";
+            sheetStep.Text=VerificationStep;
             sheetMain.Text="Проверяем связь…";
             sheetNote.Text="Игра запустится автоматически. Не закрывайте лаунчер.";
         } else if(phase=="start"){

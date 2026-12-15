@@ -716,8 +716,23 @@ def launch_lobby(args, exe, data, cache, env):
                 print("Both players joined. Checking the game UDP connection...", flush=True)
                 # The probe uses the game executable, so it also tests game-specific
                 # firewall rules. The real game gets an independent session key.
-                result = subprocess.run([str(exe), "--check-lan"], cwd=exe.parent, env=env, timeout=40)
-                if result.returncode:
+                coordinated = getattr(session, "coordinated_probe", False)
+                for attempt in range(2 if coordinated else 1):
+                    if attempt:
+                        print("Повторяю проверку UDP на обоих ПК…", flush=True)
+                        env.update(SWR_LAN_KEY=session.value(b"probe-retry")[:16].hex())
+                    try:
+                        result = subprocess.run([str(exe), "--check-lan"], cwd=exe.parent, env=env, timeout=40)
+                        passed = result.returncode == 0
+                    except subprocess.TimeoutExpired:
+                        if not coordinated:
+                            raise
+                        passed = False
+                    if coordinated:
+                        passed = session.probe_result(attempt, passed)
+                    if passed:
+                        break
+                else:
                     raise ValueError("Game connection failed. Check UDP 47015 on both PCs.")
                 # Separate derivation so the two reports are easy to pair
                 # without including either game or connection-check keys.

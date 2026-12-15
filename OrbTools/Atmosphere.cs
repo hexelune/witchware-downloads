@@ -209,7 +209,7 @@ internal sealed partial class OrbitalsPC {
         if(a[1]=="different")hint.Text=msg;
         if(a[1]=="conflict")hint.Text="Связь остановлена до запуска игры. Сравните версии в журнале и обновите отстающий компьютер.";
         else if(a[1]=="ok" && !answer.Visible && !copy.Visible && !submit.Visible)
-            hint.Text="Версии совпадают. Сейчас появятся шесть цифр для сверки с напарником.";
+            hint.Text="Версии игры и протокола совпадают. Дождитесь шести цифр для сверки с напарником.";
     }
 
     static int SkyTheme(DateTime now){

@@ -398,7 +398,7 @@ incident_sink = None
 
 def _show(line):
     if line:
-        print(line, flush=True)
+        print(line + "\n", end="", flush=True)
         receiver=incident_sink
         if receiver:
             try:receiver(line)
@@ -989,6 +989,24 @@ class Tunnel:
             _show(f"@net {self.rtc.route()} -1 -1 -1 legacy")
         self.pump.start()
 
+    @property
+    def coordinated_probe(self):
+        return self.room and getattr(self.rtc, "resilient", False)
+
+    def probe_result(self, attempt, passed):
+        """Both peers must pass the same pre-launch game probe."""
+        if not self.coordinated_probe or attempt not in (0, 1):
+            raise ValueError("Ошибка согласования проверки UDP.")
+        def result(role, ok):
+            return self.value(b"udp-check/v1/" + bytes((attempt, role, int(ok))))
+        self.rtc.send_control(result(self.role, passed))
+        other = self.message(55, "результат проверки UDP")
+        if hmac.compare_digest(other, result(3 - self.role, True)):
+            return passed
+        if not hmac.compare_digest(other, result(3 - self.role, False)):
+            raise ValueError("Не удалось сверить результат проверки UDP.")
+        return False
+
     def countdown(self):
         self.barrier(b"udp-passed",50)
         print("Проверка UDP пройдена. Подтверждаю готовность напарника…", flush=True)
@@ -1002,7 +1020,10 @@ class Tunnel:
             self.console.check()
             # One peer can still be waiting for udp-passed (50 s) if it took
             # the fallback. Give that peer the same deadline on the first ACK.
-            self.barrier(bytes([i]), 50 if self._pair_fallback and i == 3 else 6)
+            # Leave room for the same authenticated peer to reconnect during
+            # countdown. No extra sleeping or work on a healthy connection.
+            limit = 30 if self.room and getattr(self.rtc, "resilient", False) else 6
+            self.barrier(bytes([i]), 50 if self._pair_fallback and i == 3 else limit)
         self.drop_mark = self._drops()  # exclude the short-lived LAN test
         self.game_key = self.value(b"game")[:16]
 
