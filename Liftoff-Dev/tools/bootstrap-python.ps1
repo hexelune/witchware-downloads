@@ -9,6 +9,12 @@ $sha = '7cd9d07aec975212344dc6f7e45019378cf6775dd564181e269010a1eddaaec7'
 $stage = $null
 
 try {
+    if (!$Package -and $env:WITCHWARE_OFFLINE -eq '1') {
+        $Package = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\OrbTools\redist\python.nupkg'))
+        if (![IO.File]::Exists($Package)) {
+            throw 'WitchWare offline setup needs python.nupkg. Restore the installation kit and retry.'
+        }
+    }
     $Destination = [IO.Path]::GetFullPath($Destination)
     $parent = Split-Path -Parent $Destination
     if (Test-Path -LiteralPath $Destination) {

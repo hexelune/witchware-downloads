@@ -59,6 +59,10 @@ LINUX_PKGS = {
 }
 PKGS = WIN_PKGS if WIN else LINUX_PKGS
 
+# Same gcc_impl_win-64 TAR streams, stored as XZ in WitchWare's offline kit.
+ORIGINAL_GCC_SHA = '795d89968b7e67745360ff57ebc84dcae51dac2cbd4b4861be2523dbab97b71c'
+PACKED_GCC_SHA = 'e08e8259ff2cbb0b8cce6afd7af009ef02f0ddd660b363a9157eb55e1f499117'
+
 
 # SDL2 for the linux tool: pysdl2-dll 2.32.10 (manylinux2014, runs on glibc 2.17+)
 SDL_WHEEL = ('https://files.pythonhosted.org/packages/5d/6e/07ec92ba241b2aa941abf478e96c1474f2c5975b61d84303fbcb2ba1dcc9/'
@@ -99,6 +103,17 @@ def fetch(url, sha, cache, tries=4):
             cached = file.read()
         if not sha or hashlib.sha256(cached).hexdigest() == sha:
             return cached
+    if WIN and sha == ORIGINAL_GCC_SHA:
+        packed = os.path.join(os.path.dirname(HERE), 'OrbTools', 'redist', 'gcc-impl.wwpack')
+        if os.path.isfile(packed):
+            with open(packed, 'rb') as file:
+                data = file.read()
+            if hashlib.sha256(data).hexdigest() == PACKED_GCC_SHA:
+                return data
+            if os.environ.get('WITCHWARE_OFFLINE') == '1':
+                raise OSError('WitchWare offline GCC package failed its checksum. Restore the installation kit and retry.')
+    if os.environ.get('WITCHWARE_OFFLINE') == '1':
+        raise OSError(f'WitchWare offline setup needs a verified copy of {os.path.basename(cache)}. Restore the installation kit and retry.')
     for t in range(tries):
         try:
             data = download_bytes(url, sha)
@@ -133,6 +148,8 @@ def zstd_module():
     try:
         import zstandard
     except ImportError:
+        if os.environ.get('WITCHWARE_OFFLINE') == '1':
+            raise RuntimeError('WitchWare offline setup needs Zstandard. Restore the bundled Python 3.14 and retry.') from None
         tag = 'cp%d%d' % sys.version_info[:2]
         plat = 'win_amd64' if WIN else 'x86_64'
         info = json.load(urllib.request.urlopen('https://pypi.org/pypi/zstandard/json', timeout=60))
@@ -193,13 +210,20 @@ def unpack(data):
     z = zipfile.ZipFile(io.BytesIO(data))
     paths = []
     for n in z.namelist():
-        if not n.endswith('.tar.zst'): continue
-        t = tarfile.open(fileobj=io.BytesIO(unzstd(z.read(n))))
+        if n.endswith('.tar.xz'):
+            t = tarfile.open(fileobj=z.open(n), mode='r:xz')
+        elif n.endswith('.tar.zst'):
+            t = tarfile.open(fileobj=io.BytesIO(unzstd(z.read(n))))
+        else:
+            continue
         if n.startswith('info-'):
             try: paths = json.load(t.extractfile('info/paths.json'))['paths']
-            except Exception: paths = []
+            except Exception:
+                if n.endswith('.tar.xz'): raise
+                paths = []
             continue
-        for m in t.getmembers():
+        # Read sequentially so unpacking the XZ stream only takes one pass.
+        for m in t:
             if m.name.startswith('/') or '..' in m.name.split('/'): continue
             out = os.path.join(DEST, m.name)
             if m.isdir(): os.makedirs(out, exist_ok=True); continue
@@ -279,7 +303,10 @@ def install_gcc(force=False):
         print('  already there\n'); return 0
     if not force and system_gcc():
         print('  the system has gcc (%s), using that one\n' % shutil.which('gcc')); return 0
-    print('  downloading GCC 16.2 into %s (about %d MB, once)' % (DEST, 110 if WIN else 175))
+    if os.environ.get('WITCHWARE_OFFLINE') == '1':
+        print('  Installing GCC 16.2 from the local WitchWare kit')
+    else:
+        print('  downloading GCC 16.2 into %s (about %d MB, once)' % (DEST, 110 if WIN else 175))
     os.makedirs(DEST, exist_ok=True)
     total = len(PKGS)
     try:
@@ -287,11 +314,14 @@ def install_gcc(force=False):
             print('  [%2d/%d] %s' % (i + 1, total, p.split('/')[-1])); sys.stdout.flush()
             relocate(unpack(get(p, sha)), DEST)
     except Exception as e:
+        if os.environ.get('WITCHWARE_OFFLINE') == '1':
+            print(f'  Offline GCC setup failed. {e}')
+            return 1
         print('\n  the download failed: %s' % e)
         print('  check the internet connection and run it again (what was downloaded is kept)')
         return 1
     if not works():
-        print('\n  GCC was downloaded but it does not compile. Send this window to the SwitchRecomp Discord.'); return 1
+        print('\n  GCC failed the local compilation test.'); return 1
     shutil.rmtree(os.path.join(DEST, '_downloads'), ignore_errors=True)
     print('  done\n')
     if WIN: print('Games built with TCC run faster after a Recompile (Settings > Compiler: GCC).\n')

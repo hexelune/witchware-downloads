@@ -593,7 +593,7 @@ def _manage(root, z, action, scratch, emit):
         part = None
         if old != new:
             different.append(name)
-            binary = dest.suffix.lower() in {".dll", ".exe", ".zip", ".nupkg", ".conda", ".so", ".a", ".lib"}
+            binary = dest.suffix.lower() in {".dll", ".exe", ".zip", ".nupkg", ".conda", ".wwpack", ".xz", ".so", ".a", ".lib"}
             if recovering and old and not (known and (
                     member == MANIFEST or previous.get(member) == old or binary or _incomplete(z, member, old))):
                 raise ValueError(f"Файл «{name}» отличается от комплекта. Он оставлен без изменений. "

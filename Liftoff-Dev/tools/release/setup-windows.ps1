@@ -120,7 +120,9 @@ try {
   $compiler = Join-Path $gbin 'x86_64-w64-mingw32-gcc.exe'
   if ($Clang) {
     $zig = Join-Path $repo 'tools\linux-cross\zig-x86_64-windows-0.15.2\zig.exe'
-    if (-not (Test-Path -LiteralPath $zig)) { & $py -B -I (Join-Path $repo 'tools\linux-cross\fetch_zig.py'); Check 'fetch_zig.py (Clang)' }
+    # An interrupted extraction can leave zig.exe but miss part of the standard library.
+    & $py -B -I (Join-Path $repo 'tools\linux-cross\fetch_zig.py') --repair
+    Check 'fetch_zig.py (Clang)'
     $compiler = $zig
     Write-Host "  game code compiler: Clang ($zig)"
   }

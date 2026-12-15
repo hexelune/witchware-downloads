@@ -29,6 +29,28 @@ SOURCES = ("maintenance.py", "Service.cs", "level.py", "six_levels.py", "build.p
            "rtc/share/licenses/usrsctp.txt", "redist/COPYING-ooz.txt","redist/NOTICE.txt")
 
 COMPONENTS = {
+    "redist/binutils_impl_win-64-2.46.1-default_ha84baeb_103.conda": "4f165824588d2600d202efc14727a5360f75508134a58b12943104f4731c696f",
+    "redist/binutils_win-64-2.46.1-default_hd1c8def_103.conda": "85a13f3a1d16b771cdf39715470789eb43981f2900ea5b4bbb0ef90b5301f2e3",
+    "redist/gcc-impl.wwpack": "e08e8259ff2cbb0b8cce6afd7af009ef02f0ddd660b363a9157eb55e1f499117",
+    "redist/gcc_win-64-16.2.0-h5d11a75_2.conda": "11175ab515a5c7285d1cc91c48727dfb82785d7e8bcf8094b2600a0c415ecba8",
+    "redist/gendef-v12.0.0.r1.ggdc42231f0-he1bec0e_2.conda": "ab5e10c99bff6ed9482c7293e2d8231d494756f81bebddfc42109c9d47c64385",
+    "redist/glslang-16.6.0-h8fa7867_0.conda": "048f538b07594cc717a14517191a81cb1d3825fdde9c573d132c158b26d15806",
+    "redist/gxx_impl_win-64-16.2.0-hdbe55fc_7.conda": "a9ee571df9ca3ec7ac8ec85916a12615e7c5ab0740d17f930abfb8730528935c",
+    "redist/ld_impl_win-64-2.46.1-default_hfd38196_103.conda": "4d84eaf3073ccc3935777e73d5508770c370d62279c1af261118cc91c5d55b73",
+    "redist/libgcc-16.2.0-h110b43a_7.conda": "59feb6d16cba13a70f22dae70a44670eb2cc45e652e9a34a014814c2ca871132",
+    "redist/libgcc-devel_win-64-16.2.0-h254a5e0_107.conda": "ff9a753514d9632ce9ab55e6872c875d15fea24514b999c9078df0151d6a26db",
+    "redist/libstdcxx-16.2.0-hae5796f_7.conda": "5984f81dcb289446fb3cdb0117c0680bded57eaa98da193f705400ec94fc71ae",
+    "redist/libstdcxx-devel_win-64-16.2.0-h230208c_107.conda": "1345b0c9187a7900370e2078b3568b6444d1c8de241f5d5a97e110fdc2a5f14a",
+    "redist/libwinpthread-12.0.0.r4.gg4f2fc60ca-h57928b3_10.conda": "0fccf2d17026255b6e10ace1f191d0a2a18f2d65088fd02430be17c701f8ffe0",
+    "redist/libzlib-1.3.2-hfd05255_3.conda": "0629c2cc0404d3bb29d6baa7b4ba62da80797015e86de050db81ea5a07050527",
+    "redist/m2-conda-epoch-20250515-0_x86_64.conda": "51e9214548f177db9c3fe70424e3774c95bf19cd69e0e56e83abe2e393228ba1",
+    "redist/m2w64-sysroot_win-64-12.0.0.r4.gg4f2fc60ca-hd8ed1ab_10.conda": "fb0ffe6b3c25189038c29abbd1fac2522d87fe2775a09e5f5088e5542dc3309b",
+    "redist/mingw-w64-ucrt-x86_64-crt-git-12.0.0.r4.gg4f2fc60ca-hd8ed1ab_10.conda": "de3e42149b498c16bfb485b7729f4ca0fe392be576a2a10ff702d661799b1df3",
+    "redist/mingw-w64-ucrt-x86_64-headers-git-12.0.0.r4.gg4f2fc60ca-hd8ed1ab_10.conda": "1add86481f35163215e7076e6f06f22aa9f1f9345a5fff5cb07bc846c13fbec7",
+    "redist/mingw-w64-ucrt-x86_64-windows-default-manifest-6.4-he206cdd_7.conda": "5b0df4e0ba8487ffd59f60c34c5dbb9e001ecd2c5d2c66ba88eada40bfa3ecb8",
+    "redist/mingw-w64-ucrt-x86_64-winpthreads-git-12.0.0.r4.gg4f2fc60ca-hd8ed1ab_10.conda": "828abb111286940473c4c665fc8ab300d28920f5af83b32295e8bf2256a8f342",
+    "redist/zig.zip.xz": "eeb0f4b8fe145171d20b2a9b17bf05c5bc739ffd39ae6730fa0dc91ea26bb166",
+    "redist/zstd-1.5.7-h534d264_7.conda": "ca7daae4f218a11fab82cc2857f0ea518ec3f46acec60490485347a4c22c6b3e",
     "rtc/bin/datachannel.dll": "2c80edaf1900e09d62a8cc71c5495f91c2a2b4606565a49b4c0c248ddf5bf2bc",
     "redist/python.nupkg": "7cd9d07aec975212344dc6f7e45019378cf6775dd564181e269010a1eddaaec7",
     "redist/kraken.cpp": "20c48a30db54efa7681f8c9c674f2a16f081373872d033885a6fdf244b9cff01",
@@ -91,11 +113,13 @@ def main():
                 "runtime/nvn/vk/vk_page_cooling.h", "tests/test_page_cooling.c",
                 "runtime/svc_hid.c", "runtime/settings_win32.inc", "runtime/settings_choices.h",
                 "tools/native_lan/launch.py", "tools/native_lan/orbitals_lobby.py", "tests/native_lan/harness.c", "tests/native_lan/test_lobby.py",
+                "tool/get_deps.py", "tools/bootstrap-python.ps1", "tools/nxshader/nxs_kraken.py",
                 "tools/release/setup-windows.ps1", "tools/linux-cross/fetch_zig.py", "tools/nxshader/nxs_prepare.py",
                 "switchrecomp.py", "launcher/tests/test_code_update.py",
                 "tools/nxshader/pipeline_seeds/d6efcc0a51c1c792e1a83d986077ce97.tsv",
                 "launcher/core.py", "launcher/nup.py", "launcher/tests/test_nup.py",
                 "runtime/nvn/vk/vk_dev.c", "runtime/nvn/vk/vk_internal.h",
+                "runtime/nvn/vk/vk_shader.c", "runtime/nvn/vk/vk_shader.h",
                 "runtime/nvn/vk/vk_submit.c", "runtime/nvn/vk/vk_submit.h", "runtime/nvn/vk/vk_sequence.inc", "runtime/nvn/vk/vk_multi.inc", "runtime/nvn/vk/vk_tex_worker.inc",
                 "runtime/nvn/vk/vk_present.c", "runtime/nvn/vk/vk_defer.c", "runtime/svc_fs.c",
                 "runtime/nvn/gfx/nvn_dirty.h", "runtime/nvn/gfx/nvn_dirty.c", "runtime/nvn/gfx/nvn_texio.c",
@@ -177,7 +201,7 @@ def main():
         ico = TOOLS / "art/discord/witchware.ico"
         examples = Path(temp) / "Activities.tsv"
         activity_data(examples)
-        subprocess.run([compiler, "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
+        command = [compiler, "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
                         "/codepage:65001", "/out:" + str(output), "/win32icon:" + str(ico),
                         "/win32manifest:" + str(TOOLS / "app.manifest"),
                         "/resource:" + str(archive) + ",Kit.zip", "/reference:System.IO.Compression.dll", "/reference:System.Security.dll",
@@ -190,7 +214,8 @@ def main():
                         str(TOOLS / "Resume.cs"),str(TOOLS / "Recovery.cs"),
                         str(TOOLS / "Atmosphere.cs"), str(TOOLS / "WitchPixels.cs"), str(TOOLS / "AtelierInput.cs"),
                         str(TOOLS / "ReleaseDesk.cs"),str(TOOLS / "SelfUpdate.cs"),str(TOOLS / "DesktopShortcut.cs"),str(TOOLS / "GameLocations.cs"),str(TOOLS / "Adventures.cs"), str(TOOLS / "GameOptions.cs"),
-                        str(TOOLS / "Uninstall.cs"),str(TOOLS / "ModDesk.cs"),str(TOOLS / "SaveDesk.cs")], check=True)
+                        str(TOOLS / "Uninstall.cs"),str(TOOLS / "ModDesk.cs"),str(TOOLS / "SaveDesk.cs")]
+        subprocess.run(command,check=True)
         print(output, output.stat().st_size, hashlib.sha256(output.read_bytes()).hexdigest())
 
 

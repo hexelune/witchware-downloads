@@ -56,6 +56,11 @@ def source_text(out, source=None, *, offline=False):
             publish_download(cache, data)
     elif source is not None:
         raise RuntimeError('kraken.cpp does not match the pinned SHA-256 (expected ooz commit %s)' % COMMIT[:12])
+    elif os.environ.get('WITCHWARE_OFFLINE') == '1':
+        bundled = Path(HERE).resolve().parent.parent.parent / 'OrbTools/redist/kraken.cpp'
+        if not bundled.is_file():
+            raise RuntimeError('WitchWare offline setup needs kraken.cpp. Restore the installation kit and retry.')
+        return source_text(out, bundled, offline=True)
     elif offline:
         raise RuntimeError(f'The verified decoder source is missing. Supply kraken.cpp from ooz commit {COMMIT[:12]} with --source.')
     else:

@@ -127,13 +127,13 @@ internal sealed partial class OrbitalsPC {
         }
         title.Text=cancelled?"Подготовка отменена":"Не удалось завершить";
         string log=output.Text.ToLowerInvariant();
-        if(cancelled)hint.Text="Можно повторить подготовку позднее. Уже загруженные компоненты будут проверены заново.";
+        if(cancelled)hint.Text="Можно повторить подготовку позднее. Встроенные компоненты будут проверены заново.";
         else if(log.Contains("неполный") || log.Contains("truncated") || log.Contains("nup archive") || log.Contains("полную orbitals"))
             hint.Text="Убедитесь, что файл скопирован полностью. Проверьте совместимость в справке (F1).";
         else if(log.Contains("не удалось подготовить шейдеры"))
             hint.Text="Откройте журнал для подробностей. Подготовку можно повторить из меню игры кнопкой «Шейдеры».";
-        else if(log.Contains("ziglang.org") || log.Contains("download failed") || log.Contains("подключение к интернету"))
-            hint.Text="Проверьте подключение к интернету и повторите установку в этой же папке.";
+        else if(log.Contains("встроенный компонент") || log.Contains("download failed") || log.Contains("offline component"))
+            hint.Text="Замените лаунчер исправной копией и продолжите установку в той же папке.";
         else if(log.Contains("disk space") || log.Contains("no space left") || log.Contains("недостаточно места"))
             hint.Text="На диске не хватает места. Освободите место и повторите установку.";
         else if(log.Contains("access denied") || log.Contains("permission denied") || log.Contains("отказано в доступе"))
@@ -279,7 +279,7 @@ internal sealed partial class OrbitalsPC {
                 case "resume":current=0;text="Возобновление";reason="Сверяю файлы после остановки установки.";break;
                 case "kit":current=0;text="Подготовка файлов";reason="Проверяю комплект лаунчера и вашу копию игры.";break;
                 case "python":current=0;text="Установка Python";reason="Распаковываю инструменты в папку лаунчера.";break;
-                case "components":current=0;text="Загрузка компонентов";reason="Проверяю загруженные файлы для сборки.";break;
+                case "components":current=0;text="Проверка компонентов";reason="Все компоненты для сборки уже в лаунчере.";break;
                 case "extract":current=1;text="Распаковка игры";reason="Проверяю данные вашей копии Orbitals.";break;
                 case "gcc":current=2;text="Установка компилятора";reason="Готовлю инструменты для сборки игры.";break;
                 case "vulkan":current=2;text="Настройка графики";reason="Устанавливаю компоненты для работы Vulkan.";break;

@@ -569,7 +569,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
         hint.Text = what == "series" ? "Готовлю отдельные сеансы для двух игроков. Не сворачивайте игру до завершения." :
             what=="check"||what=="update"||what=="repair" ? "Сверяю файлы с локальным комплектом. Сохранения и данные игры не изменятся." :
             what=="backup"||what=="restore" ? "Резервные копии хранятся на этом компьютере в папке Orbitals_backups." :
-            what == "install" ? "Используется ваша копия игры. Инструменты загружаются в эту папку. Первая сборка может занять больше часа. Оставьте окно открытым." :
+            what == "install" ? "Используется ваша копия игры. Инструменты для сборки уже в лаунчере. Первая сборка может занять больше часа. Оставьте окно открытым." :
             what == "prepare" ? "Готовые шейдеры сохранятся для следующих запусков." :
             what == "fps" ? "Собираю данные за последнюю минуту игры…" :
             what == "level" ? "В локальной игре подключите обоих игроков и нажмите «Продолжить». Для выхода нажмите Alt+F4." :
@@ -783,6 +783,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
             };
             p.StartInfo.EnvironmentVariables["PYTHONUTF8"] = "1";
+            p.StartInfo.EnvironmentVariables["WITCHWARE_OFFLINE"] = "1";
             p.StartInfo.EnvironmentVariables["WITCHWARE_FX_DIR"] = LauncherDirectory;
             DataReceivedEventHandler write = delegate(object s, DataReceivedEventArgs e) {
                 if (e.Data != null && !IsDisposed) BeginInvoke(new Action<string>(Line), e.Data);

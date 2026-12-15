@@ -2,7 +2,6 @@
 Based on OrbitalsPCRecomp, SwitchRecomp by MZ Labs. All game files stay local.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import hashlib
 import os
@@ -130,6 +129,7 @@ class InstallProgress:
 
 def init():
     os.chdir(KIT)
+    os.environ["WITCHWARE_OFFLINE"] = "1"
     TEMP.mkdir(parents=True, exist_ok=True)
     for var in ("TMP", "TEMP", "TMPDIR", "DOTNET_CLI_HOME"):
         os.environ[var] = str(TEMP)
@@ -141,73 +141,81 @@ def init():
 
 
 def prefetch(task, status=None):
-    # Use the same packages, destinations and pinned hashes as Liftoff.
-    # Some networks stall on individual conda-forge objects. Retry independently.
+    """Prepare only pinned local inputs. Never fall back to the network."""
     import get_deps
     import fetch_zig
     from tools.release import get_orbitals_deps as deps
-    items = [(get_deps.URL + k, v, KIT / "gcc/_downloads" / Path(k).name)
+    os.environ["WITCHWARE_OFFLINE"] = "1"
+    items = [(v, KIT / "gcc/_downloads" / Path(k).name)
              for k, v in get_deps.WIN_PKGS.items()]
-    items += [(u, h, KIT / "games/toolchain/_downloads" / Path(u).name)
+    items += [(h, KIT / "games/toolchain/_downloads" / Path(u).name)
               for u, h, _ in deps.PKGS.values()]
     zig_cache = Path(fetch_zig.HERE) / fetch_zig.CACHE
-    zig_exe = Path(fetch_zig.HERE) / fetch_zig.NAME / fetch_zig.EXE
-    items.append((fetch_zig.URL, fetch_zig.SHA, zig_cache))
-    curl = Path(os.environ["SystemRoot"]) / "System32/curl.exe"
+    items.append((fetch_zig.SHA, zig_cache))
+    bundled = HOME / "OrbTools/redist"
+    packed = {get_deps.ORIGINAL_GCC_SHA: ("gcc-impl.wwpack", get_deps.PACKED_GCC_SHA),
+              fetch_zig.SHA: ("zig.zip.xz", fetch_zig.PACKED_SHA)}
 
-    def get(job):
+    def safe(path):
+        current = HOME
+        for part in path.relative_to(HOME).parts:
+            current /= part
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                break
+            if (stat.S_ISLNK(info.st_mode) or
+                    getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise ValueError("Для установки выберите обычную папку без ссылок.")
+
+    def verify(path, expected, out=None):
+        safe(path)
+        if not path.is_file():
+            return False
+        digest = hashlib.sha256()
+        with path.open("rb") as src:
+            while chunk := src.read(1024 * 1024):
+                task.check()
+                digest.update(chunk)
+                if out is not None:
+                    out.write(chunk)
+        return digest.hexdigest() == expected
+
+    def prepare(digest, path):
         task.check()
-        url, digest, path = job
-        if path == zig_cache and zig_exe.is_file():
-            return True  # setup-windows.ps1 reuses the installed compiler
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
-            return True
-        bundled = HOME / "OrbTools/redist" / path.name
-        if bundled.is_file() and hashlib.sha256(bundled.read_bytes()).hexdigest() == digest:
-            shutil.copyfile(bundled, path)
-            return True
-        for suffix, timeout in [("", 60), ("?source=liftoff", 180)]:
-            task.check()
-            p = subprocess.run([str(curl), "--disable", "--fail", "--silent", "--location",
-                                "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "18",
-                                "--max-time", str(timeout), url + suffix], stdout=subprocess.PIPE)
-            task.check()
-            if p.returncode == 0 and hashlib.sha256(p.stdout).hexdigest() == digest:
-                with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-                    f.write(p.stdout)
-                Path(f.name).replace(path)
-                return True
-        return False  # fall back to the project's standard downloader
+        if verify(path, digest):
+            return
+        if digest in packed:
+            # The compiler installers read the compressed copies directly.
+            name, sha = packed[digest]
+            if verify(bundled / name, sha):
+                return
+        else:
+            name = path.name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+            temp = Path(out.name)
+            try:
+                with out:
+                    ok = verify(bundled / name, digest, out)
+                if ok:
+                    task.check()
+                    temp.replace(path)
+                    return
+            finally:
+                temp.unlink(missing_ok=True)
+        raise ValueError(f"Встроенный компонент {name} отсутствует или повреждён. "
+                         "Замените лаунчер исправной копией и продолжите установку в той же папке.")
 
-    emit("Загружаю и проверяю компоненты для сборки…")
+    emit("Проверяю встроенные компоненты. Интернет для установки не нужен.")
     if status is not None:
         status.update("components", 0, len(items))
-    ready = 0
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        for i, (job, done) in enumerate(zip(items, pool.map(get, items)), 1):
-            path = job[2]
-            progress = f"Компоненты для сборки  {i} / {len(items)}"
-            if not done and path == zig_cache:
-                # Run Liftoff's normal SHA-256-checked fallback before the long NUP extraction.
-                emit(progress + "   •   Повторно загружаю компилятор Zig…")
-                task.check()
-                with task.process([sys.executable, "-B", "-I", fetch_zig.__file__, "--download-only"],
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-                    log = proc.communicate()[0].decode("utf-8", errors="replace").strip()
-                task.check()
-                if proc.returncode or not zig_cache.is_file():
-                    if log:
-                        emit(log.splitlines()[-1])
-                    raise ValueError("Не удалось подготовить Zig. Проверьте подключение к ziglang.org "
-                                     "и повторите установку в этой же папке.")
-                emit(progress + "   •   Архив Zig проверен")
-                done = True
-            else:
-                emit(progress + ("" if done else f"   •   Установщик повторит загрузку {path.name}"))
-            if done and status is not None:
-                ready += 1
-                status.update("components", ready, len(items))
+    for ready, (digest, path) in enumerate(items, 1):
+        prepare(digest, path)
+        emit(f"Компоненты для сборки  {ready} / {len(items)}" +
+             ("   •   Архив Zig проверен" if path == zig_cache else ""))
+        if status is not None:
+            status.update("components", ready, len(items))
 
 
 def cancellable(*, controls=None):

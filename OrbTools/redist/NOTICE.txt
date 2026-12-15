@@ -3,7 +3,7 @@ Third-party components for the Windows launcher
 The original Liftoff distribution includes its notices in Liftoff-Dev/NOTICE.txt.
 The custom launcher sources in OrbTools are distributed under AGPL-3.0 with
 the additional SwitchRecomp by MZ Labs terms in that file. Third-party software
-retains its own terms. See the unmodified archives for full license notices.
+retains its own terms. See the package notices and upstream sources below.
 
 libdatachannel 0.25.0 (MPL-2.0), Paul-Louis Ageneau and contributors
 https://github.com/paullouisageneau/libdatachannel/tree/v0.25.0
@@ -19,10 +19,66 @@ CPython 3.14.9 for Windows, Python Software Foundation
 https://www.nuget.org/packages/python/3.14.9
 Microsoft .NET Runtime 10.0.15 x64
 https://dotnet.microsoft.com/download/dotnet/10.0
+Microsoft .NET Library license terms and third-party notices are in the
+original ZIP at LICENSE.txt and ThirdPartyNotices.txt.
 Microsoft Visual C++ Redistributable x64 (original signed installer)
 https://aka.ms/vc14/vc_redist.x64.exe
 SDL 3.4.16, Sam Lantinga and contributors
 https://github.com/libsdl-org/SDL/releases/tag/release-3.4.16
+Zlib license in LICENSE.txt in the original ZIP.
+glslang 16.6.0, Khronos Group and contributors, BSD-3-Clause
+https://github.com/KhronosGroup/glslang
+See info/licenses/LICENSE.txt in the package.
 SPIRV-Tools 2026.4, Khronos Group, Apache-2.0
 https://github.com/KhronosGroup/SPIRV-Tools
 The package includes the license in info/licenses/LICENSE.
+
+Zig 0.15.2 for Windows x86_64, Copyright (c) Zig contributors, MIT (Expat)
+https://ziglang.org/download/0.15.2/zig-x86_64-windows-0.15.2.zip
+The original download is cached as zig.zip. The offline zig.zip.xz contains
+the same files in an uncompressed ZIP wrapped in XZ. See the license at
+zig-x86_64-windows-0.15.2/LICENSE and the hashes in
+Liftoff-Dev/tools/linux-cross/fetch_zig.py.
+
+Windows build dependencies from conda-forge
+https://conda.anaconda.org/conda-forge/
+Exact package paths and SHA-256 hashes are in Liftoff-Dev/tool/get_deps.py
+and Liftoff-Dev/tools/release/get_orbitals_deps.py. The latter also lists
+the original SDL and .NET downloads. For package licenses and build sources,
+see info/index.json, info/about.json and, where provided, info/licenses/
+and info/recipe/ inside each info TAR.
+
+The original .conda files, including G++, use ZIP with Zstandard TARs.
+Only gcc_impl_win-64-16.2.0-h94e87e1_7.conda is repacked as gcc-impl.wwpack,
+a ZIP containing the original metadata.json and both unchanged TAR streams
+(info and pkg) compressed with XZ. The original and repacked archives have
+separate SHA-256 checks in get_deps.py.
+
+GNU Compiler Collection 16.2.0, Free Software Foundation and contributors
+https://gcc.gnu.org/
+gcc_impl_win-64, gxx_impl_win-64, libgcc, libgcc-devel_win-64, libstdcxx,
+libstdcxx-devel_win-64 (GPL-3.0-only WITH GCC-exception-3.1 per package
+metadata). The runtime exception applies to eligible files.
+https://www.gnu.org/licenses/gcc-exception-3.1.html
+gcc_win-64 activation scripts 16.2.0 (BSD-3-Clause)
+https://github.com/conda-forge/ctng-compiler-activation-feedstock
+
+GNU Binutils 2.46.1, Free Software Foundation and contributors
+binutils_win-64, binutils_impl_win-64, ld_impl_win-64 (GPL-3.0-only)
+https://www.gnu.org/software/binutils/
+
+MinGW-w64 and related packages
+https://www.mingw-w64.org/
+m2w64-sysroot_win-64 is a dependency-only package with no payload.
+mingw-w64-ucrt-x86_64-crt-git (ZPL-2.1)
+mingw-w64-ucrt-x86_64-headers-git (ZPL-2.1 AND LGPL-2.1-or-later)
+mingw-w64-ucrt-x86_64-winpthreads-git and libwinpthread
+(MIT AND BSD-3-Clause-Clear)
+gendef (MIT AND GPL-3.0-or-later)
+mingw-w64-ucrt-x86_64-windows-default-manifest 6.4 (FSFAP)
+https://cygwin.com/
+m2-conda-epoch 20250515 (BSD-3-Clause)
+https://github.com/conda-forge/m2-conda-epoch-feedstock
+
+zstd 1.5.7 (BSD-3-Clause) https://github.com/facebook/zstd
+libzlib 1.3.2 (Zlib) https://github.com/madler/zlib
