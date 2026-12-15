@@ -1,4 +1,4 @@
-"""Read the launcher's existing @net stream. No addresses, messages or probes are stored."""
+"""Read anonymous probe status and local WebRTC counter deltas, never addresses or packets."""
 import re
 
 
@@ -6,6 +6,12 @@ _LINE = re.compile(
     r"@net (?:direct|relay|lan|unknown) (-1|[0-9]{1,4}) (-1|[0-9]{1,4}) "
     r"(-1|[0-9]{1,3}) (ok|unstable|waiting|lost)(?:\r?\n)?"
 )
+
+
+# Decimal deltas only. No raw datagram, user string or endpoint can enter the journal.
+_COUNT = r"(0|[1-9][0-9]{0,9})"
+_LOCAL = re.compile(rf"@localdrop {_COUNT} {_COUNT} {_COUNT}(?:\r?\n)?")
+MAX_LOCAL = 2**31 - 1
 
 
 class Network:
@@ -16,7 +22,17 @@ class Network:
         self._state = None
 
     def line(self, text: str):
-        if not isinstance(text, str) or not (match := _LINE.fullmatch(text)):
+        if not isinstance(text, str):
+            return
+        if local := _LOCAL.fullmatch(text):
+            # Local drops can overlap a network outage or occur with a
+            # perfectly healthy RTT. Never change the probe state here.
+            counts = tuple(map(int, local.groups()))
+            if 0 < max(counts) <= MAX_LOCAL:
+                self._notify("network_local_drop", dict(zip(
+                    ("outgoing", "incoming", "queue_overflow"), counts)))
+            return
+        if not (match := _LINE.fullmatch(text)):
             return
         ping, jitter, loss = map(int, match.groups()[:3])
         if ping > 2000 or jitter > 2000 or loss > 100:
@@ -47,6 +63,9 @@ class Network:
                                         ("loss_pct", loss)) if n >= 0}
         if status == "waiting":
             values["waiting"] = 1
+        self._notify(kind, values)
+
+    def _notify(self, kind, values):
         try:
             self._emit(kind, values)
         except Exception:

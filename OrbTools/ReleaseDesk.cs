@@ -14,7 +14,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal sealed partial class OrbitalsPC {
-    const string LocalReleaseTag = "v0.1.0-beta.15";
+    const string LocalReleaseTag = "v0.1.0-beta.16";
     Release latestRelease;
 
     // Both prereleases and stable releases are visible on this endpoint.
@@ -103,6 +103,9 @@ internal sealed partial class OrbitalsPC {
                  u.Host=="github-releases.githubusercontent.com");
         }
         internal static void GitHub(string url,long limit,Stream output,CancellationToken stop,Action<int> report) {
+            GitHubRequest(url,limit,output,stop,report,-1,0);
+        }
+        static void GitHubRequest(string url,long limit,Stream output,CancellationToken stop,Action<int> report,long offset,long fileSize) {
             // Only exact canonical asset URLs from Find() may follow GitHub's HTTPS storage redirects.
             if(url!=Api && !url.StartsWith(Assets,StringComparison.Ordinal))throw new InvalidDataException();
             var uri=new Uri(url);
@@ -117,6 +120,7 @@ internal sealed partial class OrbitalsPC {
                 req.UserAgent="Witchware/"+LocalReleaseTag;
                 req.Accept=url==Api?"application/vnd.github+json":"application/octet-stream";
                 req.AllowAutoRedirect=false;
+                if(offset>=0)req.AddRange(offset,offset+limit-1);
                 req.CachePolicy=new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
                 req.Timeout=15000;
                 req.ReadWriteTimeout=20000;
@@ -127,7 +131,12 @@ internal sealed partial class OrbitalsPC {
                            !AssetRedirect(uri))throw new InvalidDataException();
                         continue;
                     }
-                    if(reply.StatusCode!=HttpStatusCode.OK || reply.ContentLength>limit)throw new InvalidDataException();
+                    if(offset>=0) {
+                        var range=String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                            "bytes {0}-{1}/{2}",offset,offset+limit-1,fileSize);
+                        if(reply.StatusCode!=HttpStatusCode.PartialContent || reply.ContentLength!=limit ||
+                           reply.Headers["Content-Range"]!=range)throw new InvalidDataException();
+                    } else if(reply.StatusCode!=HttpStatusCode.OK || reply.ContentLength>limit)throw new InvalidDataException();
                     using(var body=reply.GetResponseStream()) {
                         byte[] buffer=new byte[65536];
                         long total=0;
@@ -228,7 +237,7 @@ internal sealed partial class OrbitalsPC {
                 createdPending=true;
                 using(var f=new FileStream(fresh,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None)) {
                     createdFresh=true;
-                    fetch(exe.browser_download_url,exe.size,f,stop,report);
+                    FetchLauncher(fetch,f,expected,stop,report);
                     f.Flush(true);
                     if(f.Length!=exe.size || Fingerprint(f)!=expected)throw new InvalidDataException();
                 }
@@ -396,7 +405,7 @@ internal sealed partial class OrbitalsPC {
                             if(IsDisposed || preparingRestart || active==null || token!=active.Token)return;
                             progress.Value=n;
                             app.DeskProgress("update",n==100?"Проверка":n+"%");
-                            result.Text=n==100?"Проверяю SHA-256 и резервную копию…":"Скачиваю "+current.Tag+"   "+n+"%";
+                            result.Text=n==100?"Проверяю SHA-256 и резервную копию…":"Обновляю "+current.Tag+"   "+n+"%";
                         });
                         var exe=Assembly.GetExecutingAssembly().Location;
                         location=await Task.Run(()=>current.Stage(LauncherDirectory,exe,Release.GitHub,token,meter.Report));

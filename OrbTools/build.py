@@ -19,7 +19,7 @@ OMIT = (".github/*", "docs/images/*", "README.md")  # upstream screenshot galler
 SOURCES = ("maintenance.py", "Service.cs", "level.py", "six_levels.py", "build.py", "build_qhd.py", "bridge.py", "fps.py", "OrbitalsPC.cs", "README-RU.txt",
            "HexTheme.cs", "FpsView.cs", "Activation.cs", "ActivationWindow.cs", "Advisor.cs", "IncidentBook.cs", "Library.cs", "DiscordRpc.cs", "WitchPresence.cs", "GameOptions.cs", "InstallProgress.cs", "Recovery.cs", "Resume.cs", "art/hex3lune.png",
            "art/discord/witchware.ico", "art/discord/witchware.png", "art/orbitals-cover.png",
-           "Atmosphere.cs", "WitchPixels.cs", "AtelierInput.cs", "Adventures.cs", "ReleaseDesk.cs", "SelfUpdate.cs", "DesktopShortcut.cs", "GameLocations.cs", "relocate.py",
+           "Atmosphere.cs", "WitchPixels.cs", "AtelierInput.cs", "Adventures.cs", "ReleaseDesk.cs", "CompactUpdate.cs", "SelfUpdate.cs", "DesktopShortcut.cs", "GameLocations.cs", "relocate.py",
            "Uninstall.cs", "uninstall.py", "nup_choice.py", "mods.py", "ModDesk.cs", "SaveDesk.cs",
            "PadDrawing.cs", "pad_art.py", "art/xbox_l.bgra", "art/xbox_r.bgra",
            "kit-files.txt", "app.manifest", "test_pair.py", "check.py", "presence.py", "chapters.py", "game_status.py", "game_health.py", "effects.py",
@@ -101,6 +101,45 @@ def activity_data(path):
         rows.append("\t".join((key, activity["details"], activity.get("state", ""), activity["name"],
                                str(activity["type"]), "Orbitals · " + title if title else "", goal)))
     path.write_text("\n".join(rows), encoding="utf-8")
+
+
+def write_components(z, root, components):
+    """Emit contiguous, reproducible local headers and data for compact updates."""
+    start = z.fp.tell()
+    for name, expected in sorted(components.items()):
+        data = (root / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"Unverified dependency {name}")
+        # A clean checkout can have different file times, attributes and order.
+        info = zipfile.ZipInfo("OrbTools/" + name, date_time=(1980, 1, 1, 0, 0, 0))
+        info.create_system = 3
+        info.external_attr = 0o100644 << 16
+        z.writestr(info, data, compress_type=zipfile.ZIP_STORED)
+    return start, z.fp.tell() - start
+
+
+def finish_kit(archive, start, length):
+    """Hash the serialized bytes, excluding the manifest and central directory."""
+    import maintenance
+    if not (0 <= start < 10**10 and 0 < length < 10**10):
+        raise ValueError("Invalid component block bounds")
+    digest = hashlib.sha256()
+    with archive.open("rb") as stream:
+        stream.seek(start)
+        remaining = length
+        while remaining:
+            chunk = stream.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                raise ValueError("Truncated component block")
+            digest.update(chunk)
+            remaining -= len(chunk)
+    # On Windows ZipInfo.from_file retains a native path in orig_filename.
+    # Validate the actual names from the serialized central directory.
+    with zipfile.ZipFile(archive, "a", zipfile.ZIP_DEFLATED, compresslevel=5) as z:
+        maintenance.add_manifest(z)
+        if z.getinfo(maintenance.MANIFEST).header_offset != start + length:
+            raise ValueError("Component block must end at the manifest header")
+        z.comment = f"WWPACK1:{start:010d}:{length:010d}:{digest.hexdigest()}".encode("ascii")
 
 
 def main():
@@ -187,16 +226,8 @@ def main():
             for name in SOURCES:
                 audit_file("OrbTools/" + name, TOOLS / name)
                 z.write(TOOLS / name, "OrbTools/" + name)
-            for name,expected in COMPONENTS.items():
-                path = TOOLS / name
-                if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-                    raise ValueError(f"Unverified dependency {name}")
-                z.write(path,"OrbTools/" + name,compress_type=zipfile.ZIP_STORED)
-        # On Windows ZipInfo.from_file retains a native path in orig_filename.
-        # Validate the actual names from the serialized central directory.
-        with zipfile.ZipFile(archive, "a", zipfile.ZIP_DEFLATED, compresslevel=5) as z:
-            import maintenance
-            maintenance.add_manifest(z)
+            start, length = write_components(z, TOOLS, COMPONENTS)
+        finish_kit(archive, start, length)
         output = BASE / "Hex3lune's Witchware.exe"
         ico = TOOLS / "art/discord/witchware.ico"
         examples = Path(temp) / "Activities.tsv"
@@ -213,7 +244,7 @@ def main():
                         str(TOOLS / "HexTheme.cs"), str(TOOLS / "FpsView.cs"), str(TOOLS / "Activation.cs"), str(TOOLS / "ActivationWindow.cs"), str(TOOLS / "Advisor.cs"), str(TOOLS / "IncidentBook.cs"), str(TOOLS / "InstallProgress.cs"), str(TOOLS / "Service.cs"),
                         str(TOOLS / "Resume.cs"),str(TOOLS / "Recovery.cs"),
                         str(TOOLS / "Atmosphere.cs"), str(TOOLS / "WitchPixels.cs"), str(TOOLS / "AtelierInput.cs"),
-                        str(TOOLS / "ReleaseDesk.cs"),str(TOOLS / "SelfUpdate.cs"),str(TOOLS / "DesktopShortcut.cs"),str(TOOLS / "GameLocations.cs"),str(TOOLS / "Adventures.cs"), str(TOOLS / "GameOptions.cs"),
+                        str(TOOLS / "ReleaseDesk.cs"),str(TOOLS / "CompactUpdate.cs"),str(TOOLS / "SelfUpdate.cs"),str(TOOLS / "DesktopShortcut.cs"),str(TOOLS / "GameLocations.cs"),str(TOOLS / "Adventures.cs"), str(TOOLS / "GameOptions.cs"),
                         str(TOOLS / "Uninstall.cs"),str(TOOLS / "ModDesk.cs"),str(TOOLS / "SaveDesk.cs")]
         subprocess.run(command,check=True)
         print(output, output.stat().st_size, hashlib.sha256(output.read_bytes()).hexdigest())

@@ -567,7 +567,10 @@ class Tunnel:
         self.role = 1 if host else 2
         self.local = "127.0.0." + str(self.role)
         self.peer = "127.0.0." + str(3-self.role)
-        self.sent = self.received = self.dropped = 0
+        self.sent = self.received = 0
+        self.drop_out = self.drop_in = 0
+        self.drop_mark = None
+        self.udp_blocked = False
         self.meter = self.game_key = self.last_game = self.previous_stage = None
         self.game_sender = self.game_seq = 0
         self.game_end = threading.Event()
@@ -578,7 +581,9 @@ class Tunnel:
             self.sock.bind((self.peer, 0))
             self.port = self.sock.getsockname()[1]
             self.sock.connect((self.local, self.port))
-            self.sock.settimeout(.2)
+            # A socket timeout applies to both directions. Keep the 200 ms
+            # idle wait in the reader only, never on every delivery to the game.
+            self.sock.setblocking(False)
             self.rtc = Peer(host, config or [], self.receive, _loopback=config is None)
         except BaseException:
             self.sock.close()
@@ -609,10 +614,41 @@ class Tunnel:
                 else:
                     self.last_game = now
         try:
-            self.sock.send(data)
+            try:
+                self.sock.send(data)
+            except BlockingIOError:
+                # A short local send stall may clear in the current 60 Hz
+                # frame. Bound the retry per stall, not per queued datagram.
+                if self.udp_blocked:
+                    raise
+                self.udp_blocked = True
+                if not select.select([], [self.sock], [], 1 / 60)[1]:
+                    raise
+                self.sock.send(data)
+            self.udp_blocked = False
             self.received += 1
         except OSError:
-            self.dropped += 1
+            self.drop_in += 1
+
+    def _drops(self):
+        # The WebRTC transmit counter includes failures already counted in
+        # drop_out. Only the distinct incoming callback overflow belongs here.
+        return self.drop_out, self.drop_in, self.rtc.incoming_overflow
+
+    def _flush_drops(self):
+        if self.drop_mark is None:
+            return
+        current = self._drops()
+        if current == self.drop_mark:
+            return
+        delta = tuple(n - old for n, old in zip(current, self.drop_mark))
+        self.drop_mark = current
+        receiver = incident_sink
+        if receiver:
+            try:
+                receiver("@localdrop %d %d %d" % delta)
+            except Exception:
+                pass  # Diagnostics must not interrupt forwarding or teardown.
 
     def _signed(self, data):
         return hmac.compare_digest(data[-32:], hmac.digest(self.game_key, data[:-32], "sha256"))
@@ -653,6 +689,7 @@ class Tunnel:
                 _show(self.meter.report(route, closed=True))
                 return
             if now >= refresh:
+                self._flush_drops()
                 route = self.rtc.route()
                 refresh = now + 2.
             request = self.meter.request()
@@ -665,21 +702,32 @@ class Tunnel:
             self.stop.wait(max(0, self.meter.next_ping - time.monotonic()))
 
     def forward(self):
+        readers = [self.sock]
         while not self.stop.is_set():
             try:
-                data = self.sock.recv(8192)
-            except OSError:
-                continue
-            if packet(data, self.role):
-                try:
-                    if self.rtc.send(data):
+                if not select.select(readers, [], [], .2)[0]:
+                    continue
+                # Drain a burst in order without one readiness check per packet.
+                while not self.stop.is_set():
+                    data = self.sock.recv(8192)
+                    if not packet(data, self.role):
+                        continue
+                    try:
+                        sent = self.rtc.send(data)
+                    except (RuntimeError, OSError):
+                        sent = False
+                    if sent:
                         self.sent += 1
                     else:
-                        self.dropped += 1
+                        self.drop_out += 1
                     if self.game_key and data[4] == 5:
-                        self._stage(data)
-                except (RuntimeError, OSError):
-                    self.dropped += 1
+                        try:
+                            self._stage(data)
+                        except (RuntimeError, OSError):
+                            pass  # A missed optional retry isn't a dropped packet.
+            except OSError:
+                # Includes WouldBlock at the end of a burst and pre-game ICMP.
+                continue
 
     def message(self, timeout):
         end = time.monotonic() + timeout
@@ -763,6 +811,7 @@ class Tunnel:
         for i in (3,2,1):
             self.console.check()
             self.barrier(bytes([i]),6)
+        self.drop_mark = self._drops()  # exclude the short-lived LAN test
         self.game_key = self.value(b"game")[:16]
 
     def close(self):
@@ -776,7 +825,11 @@ class Tunnel:
             self.monitor.join(1)
         self.rtc.close()
         self.sock.close()
-        print(f"Пакеты игры   отправлено {self.sent}   принято {self.received}   локально отброшено {self.dropped}",flush=True)
+        self._flush_drops()
+        print(f"Пакеты игры   отправлено {self.sent}   принято {self.received}   "
+              f"локально отброшено {self.drop_out + self.drop_in} "
+              f"(к напарнику {self.drop_out}, к игре {self.drop_in}). "
+              f"Переполнения входной очереди WebRTC   {self.rtc.incoming_overflow}", flush=True)
 
 
 def play(launch, args, *, local_test=False):

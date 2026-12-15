@@ -5,7 +5,7 @@ import queue
 import time
 
 import maintenance as m
-from incident_network import Network
+from incident_network import MAX_LOCAL, Network
 from incident_scan import Detector
 from incident_store import Store
 
@@ -59,6 +59,11 @@ def describe(kind,values):
         event="Затемнение половины экрана" if kind=="flicker_half" else "Локальное затемнение"
         areas=f"  ·  участков {num('regions')}" if kind=="flicker_local" else ""
         return f"{event} {side}  ·  кадров подряд {num('frames')}{areas}  ·  кадр {num('frame')}"
+    if kind=="network_local_drop":
+        outgoing,incoming,queue=(num(k) for k in ("outgoing","incoming","queue_overflow"))
+        if not 0<max(outgoing,incoming,queue)<=MAX_LOCAL:raise ValueError("counter")
+        return (f"На этом ПК отброшено пакетов  ·  к напарнику {outgoing}"
+                f"  ·  к игре {incoming}  ·  в очереди WebRTC {queue}")
     if kind in ("network_lost","network_recovered","network_unstable"):
         name={"network_unstable":"Связь нестабильна","network_recovered":"Связь восстановилась",
               "network_lost":"Связь завершена"}[kind]
@@ -106,7 +111,8 @@ class Session:
             except queue.Empty:break
             # A normal BYE also produces 'lost'. Never create a report on a clean exit.
             if kind in ("network_recovered","network_lost") and not self.unstable:continue
-            self.unstable=kind=="network_unstable"
+            if kind!="network_local_drop":
+                self.unstable=kind=="network_unstable"
             self.collect(kind,values,when)
 
     def collect(self,kind,values,when=None):
@@ -114,12 +120,19 @@ class Session:
         if type(key) is int:self.batch.append((key,kind,values,when))
 
     def publish(self):
-        for _,kind,values,when in sorted(self.batch,key=lambda item:item[0]):
-            self.event(kind,values,when)
-        self.batch.clear()
-
-    def event(self,kind,values,when=None):
+        if not self.batch:return
+        batch,self.batch=self.batch,[]
         if self.failed:return
+        lines=[]
+        for _,kind,values,when in sorted(batch,key=lambda item:item[0]):
+            line=self._format(kind,values,when,not self.saved and not lines)
+            if line:lines.append(line)
+        if lines:
+            written=self.store.append_many(lines)
+            if written:self.saved=True
+            if written!=len(lines):self.failed=True
+
+    def _format(self,kind,values,when,first):
         try:
             text=describe(kind,values)
             lobby=when is not None and (self.origin is None or when<self.origin)
@@ -128,10 +141,8 @@ class Session:
             mins,r=divmod(ms,60000)
             prefix="Комната " if lobby else ""
             chapter=f"  ·  Глава {self.chapter}" if 1<=self.chapter<=12 and not lobby else ""
-            settings=f"  ·  {self.mode}  ·  {self.profile}" if not self.saved else ""
-            line=f"{prefix}{mins:02d}:{r//1000:02d},{r%1000:03d}  ·  {text}{chapter}{settings}"
-            if not self.store.append(line):self.failed=True
-            else:self.saved=True
+            settings=f"  ·  {self.mode}  ·  {self.profile}" if first else ""
+            return f"{prefix}{mins:02d}:{r//1000:02d},{r%1000:03d}  ·  {text}{chapter}{settings}"
         except (ValueError,KeyError,TypeError,OverflowError):
             return
 

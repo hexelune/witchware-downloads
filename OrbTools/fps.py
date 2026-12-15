@@ -388,7 +388,7 @@ def main():
             sys.path.insert(0,str(Path(__file__).resolve().parent))
             try:
                 from game_health import poll_report
-                for msg in poll_report(path):
+                for msg in poll_report(path, times):
                     print(msg)
             except ImportError:
                 pass

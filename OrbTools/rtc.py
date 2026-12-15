@@ -142,6 +142,7 @@ def _message(channel, ptr, size, _):
             peer._stop.set()
         else:
             peer.dropped += 1
+            peer.incoming_overflow += 1
 
 
 def _deadline(seconds):
@@ -210,7 +211,7 @@ class Peer:
         self._pc = self._data = self._ctrl = None
         self._worker = None
         self._phase = "new"
-        self.dropped = 0
+        self.dropped = self.incoming_overflow = 0
         try:
             with _lifetime:
                 if _lib is None:

@@ -34,7 +34,7 @@ def enable_timing(game):
         return False
 
 
-def poll_report(frames):
+def poll_report(frames, present_us=None):
     """Tail only. Slot zero is the mandatory 60 Hz update, not proof of high-rate input."""
     import math
     try:
@@ -59,23 +59,46 @@ def poll_report(frames):
             if samples and ms<samples[-1][0]:return []
             samples.append((ms,int(slot)))
         if not samples:return []
-        i=0
-        while samples[i][0]<samples[-1][0]-60000:i+=1
-        tail=samples[i:]
+        # input-polls.csv and frames.csv share the same swr_run_ns clock.
+        # Ignore startup and shutdown outside the last minute of recorded frames.
+        end=present_us[-1]/1000 if present_us else samples[-1][0]
+        start=max(end-60000,present_us[0]/1000 if present_us else 0)
+        tail=[(t,slot) for t,slot in samples if start<=t<=end]
         if len(tail)<60 or tail[-1][0]-tail[0][0]<1000:return []
         if not any(slot for ms,slot in tail):
             return ["Ввод · дополнительных опросов не было. Повторите тест в активном окне с геймпадом."]
         # Zero-only periods lack evidence of high-rate input (background,
         # scripts, settings or a missed slot). Keep them separate and visible.
-        d=sorted(y[0]-x[0] for x,y in zip(tail,tail[1:]) if x[1] or y[1])
-        active=sum(d)
+        intervals=[]
+        pauses=[]
+        for (t,a),(u,b) in zip(tail,tail[1:]):
+            if not (a or b):continue
+            us,ue=round(t*1000),round(u*1000)
+            intervals.append(ue-us)
+            if ue-us>=17000:
+                pauses.append((us,ue))
+        d=sorted(v/1000 for v in intervals)
+        active=sum(intervals)/1000
         if len(d)<60 or active<1000:
             return ["Ускоренный опрос был активен меньше секунды. Повторите замер в игре."]
         p50=d[math.ceil(len(d)*.50)-1]
         p95=d[math.ceil(len(d)*.95)-1]
+        gaps=[f"Максимальный интервал · {d[-1]:.2f} мс · пауз от 17 мс — {len(pauses)}".replace(".",",")]
+        if pauses and present_us:
+            from bisect import bisect_right
+            # Half-open intervals. Count a poll gap once even if two slow frames overlap.
+            i=max(0,bisect_right(present_us,pauses[0][0])-1)
+            overlap=0
+            for us,ue in pauses:
+                while i+1<len(present_us) and present_us[i]<ue:
+                    if present_us[i+1]>us and present_us[i+1]-present_us[i]>=50000:
+                        overlap+=1
+                        break
+                    i+=1
+            gaps.append(f"Паузы опроса на кадрах от 50 мс · {overlap} из {len(pauses)}")
         return [f"Ускоренный опрос ввода · {active/1000:.1f} из {(tail[-1][0]-tail[0][0])/1000:.1f} с".replace(".",","),
                 f"Интервалы при ускоренном опросе · медиана {p50:.2f} мс, 95-й процентиль {p95:.2f} мс".replace(".",","),
-                "Периоды только с базовым опросом исключены.",
+                *gaps, "Периоды только с базовым опросом исключены.",
                 "Показан интервал между опросами. Задержку от нажатия до экрана он не измеряет."]
     except (OSError,ValueError,OverflowError):
         return []

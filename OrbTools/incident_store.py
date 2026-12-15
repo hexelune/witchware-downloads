@@ -76,21 +76,40 @@ class Store:
         self._lock = threading.Lock()
 
     def append(self, text: str) -> bool:
-        if not isinstance(text, str) or len(text) > LIMIT or not text.strip() or BREAK.search(text):
-            return False
+        return self.append_many((text,)) == 1
+
+    def append_many(self, lines) -> int:
+        """Publish one revision. At the byte limit, commit only the fitting complete lines.
+
+        Return the number saved. Invalid input or a failed commit leaves the
+        previous revision intact. A multi-event poll pays for one read/replace.
+        """
+        if not isinstance(lines, (tuple, list)) or not lines:
+            return 0
         with self._lock:
             if self._full:
-                return False
+                return 0
             try:
-                body = self._body + text.encode("utf-8") + b"\r\n"
-                if len(body) + len(FOOTER) + 66 > LIMIT:
+                budget = LIMIT - len(self._body) - len(FOOTER) - 66
+                batch = bytearray()
+                count = 0
+                for text in lines:
+                    if not isinstance(text, str) or len(text) > LIMIT or not text.strip() or BREAK.search(text):
+                        return 0
+                    row = text.encode("utf-8") + b"\r\n"
+                    if len(batch) + len(row) > budget:
+                        break
+                    batch.extend(row)
+                    count += 1
+                if not count:
                     self._full = self.path is not None
-                    return False
+                    return 0
+                body = self._body + batch
                 first = self.path is None
                 folder = _local(self.root / FOLDER)
                 if first:
                     if not _local(self.root).is_dir():
-                        return False
+                        return 0
                     folder.mkdir(parents=True, exist_ok=True)
                     name = datetime.now().strftime(STAMP) + "_" + uuid.uuid4().hex[:12] + ".txt"
                     path = folder / name
@@ -98,14 +117,15 @@ class Store:
                     path = self.path
                 self._commit(path, _seal(path, body))
                 self.path, self._body = path, body
+                self._full = count < len(lines)
             except (OSError, ValueError):
-                return False
+                return 0
             if first:
                 try:
                     _rotate(folder, path)
                 except (OSError, ValueError):
                     pass  # The new entry was already committed.
-            return True
+            return count
 
     def _commit(self, path, data):
         # A crash while writing must not truncate earlier events. Only replace
