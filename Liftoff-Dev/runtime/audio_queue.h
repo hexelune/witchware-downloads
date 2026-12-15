@@ -37,6 +37,17 @@ static unsigned swr_aq_push(SwrAudioQueue* q,const float* pcm,unsigned frames){
   }
   q->count+=take; q->accepted+=take; return take;
 }
+/* Only the suffix beyond the longest stream read is known padding.
+   Use buffered audio before inserting that gap into live playback.
+   Keep the last half-prime as jitter protection. Never inspect samples
+   to decide whether there is padding: intentional silence is content. */
+static unsigned swr_aq_live_frames(const SwrAudioQueue* q,unsigned frames,unsigned valid,int smooth){
+  if(valid>=frames || !smooth || !q->primed || !q->prime) return frames;
+  unsigned floor=q->prime/2;
+  if(q->count<=floor) return frames;
+  unsigned available=q->count-floor;
+  return frames-valid<=available ? valid : frames-available;
+}
 static void swr_aq_pop(SwrAudioQueue* q){
   q->previous[0]=q->pcm[q->head*2]; q->previous[1]=q->pcm[q->head*2+1];
   q->head=(q->head+1)%q->capacity; q->count--; q->consumed++;

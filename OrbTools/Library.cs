@@ -136,18 +136,64 @@ internal sealed partial class OrbitalsPC {
         };
         TextAt(libraryBar,Brand,83,17,250,28,16,Lilac,true).TextAlign=ContentAlignment.MiddleLeft;
         AddGrimoire(libraryBar,335,9);
-        discord=TextAt(libraryBar,String.IsNullOrEmpty(DiscordApplicationId)?"Discord недоступен":"Ожидание Discord",705,15,216,32,15,Muted);
-        discord.TextAlign=ContentAlignment.MiddleLeft;
+        discord=Btn(libraryBar,"Ожидание Discord",632,9,282,44,PanelColor,DiscordOptions,"discord");
+        discord.AccessibleDescription="Приглашения и открытие лаунчера из Discord";
         discord.MouseEnter+=delegate {
             string last=presence==null?null:presence.LastDetails;
-            tips.SetToolTip(discord,last==null?"Соединение с настольным Discord устанавливается автоматически.":Brand+"  ·  "+last);
-        };
-        libraryBar.Paint+=delegate(object sender,PaintEventArgs e) {
-            Mark(e.Graphics,"discord",680,31,Lilac);
+            tips.SetToolTip(discord,"Нажмите, чтобы настроить открытие WitchWare из Discord."+(last==null?"":"\n"+Brand+"  ·  "+last));
         };
         setup=new Panel {Bounds=new Rectangle(AreaX,102,AreaW,390),BackColor=Ink,Visible=false};
         Controls.Add(setup);
         BuildInstallChoices();
+    }
+
+    void OpenVirtualLan() {
+        if(working || !netPane.Visible)return;
+        using(var choice=new VirtualLanChoice(this)) {
+            if(choice.ShowDialog(this)!=DialogResult.OK || preview)return;
+            roomNet.Checked=true;
+            if(choice.Operation=="web-host" || choice.Operation=="web-join")
+                Run(choice.Operation,virtualLan:true);
+        }
+    }
+
+    sealed class VirtualLanChoice : Form {
+        internal string Operation {get;private set;}
+        internal VirtualLanChoice(OrbitalsPC owner) {
+            Text="Виртуальная LAN";
+            AutoScaleMode=AutoScaleMode.None;
+            FormBorderStyle=FormBorderStyle.None;
+            StartPosition=FormStartPosition.CenterParent;
+            ShowInTaskbar=false;
+            DoubleBuffered=true;
+            ClientSize=new Size(628,372);
+            BackColor=Ink;
+            owner.TextAt(this,Text,26,15,508,42,26,Pale,true);
+            var x=owner.Btn(this,"",574,12,42,36,Ink,Close,"exit");
+            x.Caption=true;
+            x.TabStop=false;
+            x.AccessibleName="Закрыть";
+            owner.TextAt(this,"На обоих ПК выберите этот режим и используйте код WWL1-.",26,66,578,29,16,Blush,true);
+            owner.TextAt(this,"На время игры WitchWare создаст в Windows сетевой адаптер Wintun.\nПосле сеанса драйвер может остаться в системе.",26,105,578,48,16,Pale);
+            owner.TextAt(this,"После сверки шести цифр Windows может запросить права\nадминистратора (UAC). Каждый решает это на своём ПК.",26,160,578,48,16,Gold);
+            owner.TextAt(this,"Публичный ретранслятор n0 и напарник видят ваш IP.\nВозможен временный проброс порта через UPnP.",26,217,578,48,16,Muted);
+            var cancel=owner.Btn(this,"Назад",26,299,128,47,PanelColor,Close,"back");
+            CancelButton=cancel;
+            ActiveControl=cancel;
+            owner.Btn(this,"Создать комнату",166,299,209,47,Ice,()=>Choose("web-host"),"host");
+            owner.Btn(this,"Присоединиться",387,299,215,47,PanelColor,()=>Choose("web-join"),"join");
+        }
+
+        void Choose(string operation) {
+            Operation=operation;
+            DialogResult=DialogResult.OK;
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            base.OnPaint(e);
+            Fill(e.Graphics,Edge,26,278,Width-52,1);
+            using(var pen=new Pen(Edge))e.Graphics.DrawRectangle(pen,0,0,Width-1,Height-1);
+        }
     }
 
     void OpenGuide() {
@@ -179,7 +225,7 @@ internal sealed partial class OrbitalsPC {
 
             installTab=Topic("Установка",28,"folder");
             roomTab=Topic("Комната",180,"room");
-            internetTab=Topic("Интернет",332,"web");
+            internetTab=Topic("Два кода",332,"web");
             directTab=Topic("По IP",484,"direct");
             lanTab=Topic("LAN / VPN",636,"lan");
             for(int i=0;i<5;i++) {
@@ -229,40 +275,40 @@ internal sealed partial class OrbitalsPC {
                 Step(4,"Нажмите «Установить»",
                     "Всё для сборки уже в лаунчере. Первая установка может занять больше часа.\nДля перерыва нажмите «Пауза». При следующем запуске установка продолжится.");
                 Step(5,"Выберите способ игры",
-                    "За одним ПК нажмите «Играть локально». Для двух ПК откройте «Играть по сети»\nи выберите одинаковый режим. Инструкции есть на соседних вкладках.");
+                    "За одним ПК нажмите «На одном ПК». Для двух ПК откройте «Играть по сети»\nи выберите одинаковый режим. Инструкции есть на соседних вкладках.");
                 return;
             }
             if(roomTab.Checked) {
-                Step(1,"Один код для двух игроков без публичного IPv4",
-                    "Публичный ретранслятор n0 и напарник видят ваш IP. На роутере с UPnP возможен\nвременный проброс порта. На обоих ПК откройте «Играть по сети» → «Комната».");
-                Step(2,"Ведущий отправляет один код",
-                    "Нажмите «Создать комнату», затем «Копировать код». Отправьте приглашение WWQ1-\nтолько напарнику. Оставьте комнату открытой, пока он подключается.");
+                Step(1,"Откройте «Играть по сети» на обоих ПК",
+                    "Ведущий нажимает «Создать комнату». Напарник и узел n0 видят ваш IP.\nРоутер может временно открыть порт через UPnP. Белый IP не требуется.");
+                Step(2,"Передайте приглашение одним способом",
+                    "Отправьте код лично или нажмите «Через Discord». В приватном чате откройте «+».\nЕсли приглашения нет, используйте «Копировать код». Комната ждёт три минуты.");
                 Step(3,"Напарник принимает приглашение",
-                    "Выберите «Присоединиться». Вставьте код целиком и нажмите «Подключиться».\nПересылать ответ ведущему не нужно. Дождитесь шести цифр на обоих ПК.");
+                    "Выберите «Войти по коду» → «Вставить» → «Подключиться». При входе из Discord\nкод уже заполнен. Для запуска из Discord нажмите кнопку Discord в библиотеке.");
             } else if(directTab.Checked) {
                 Step(1,"Проверьте доступ к ПК ведущего",
-                    "У ведущего должен быть публичный IPv4 и доступный извне порт 47017 по TCP и UDP.\nЗа роутером может понадобиться проброс порта. При CGNAT выберите «Комнату».");
+                    "У ведущего должен быть публичный IPv4 и доступный извне порт 47017 по TCP и UDP.\nЗа роутером может понадобиться проброс порта. При CGNAT создайте обычную комнату.");
                 Step(2,"Ведущий создаёт комнату",
-                    "Выберите «Играть по сети» → «По IP» → «Создать комнату» и введите свой внешний IPv4.\nНажмите «Копировать код» и отправьте его лично напарнику. В коде есть ваш адрес.");
+                    "Выберите «Другие способы» → «По IP» → «Создать комнату» и введите свой внешний IPv4.\nНажмите «Копировать код» и отправьте его лично напарнику. В коде есть ваш адрес.");
                 Step(3,"Напарник вводит код комнаты",
                     "Выберите «По IP» → «Присоединиться». Вставьте код IP1- и нажмите «Подключиться».\nОтвет отправится автоматически. В этом режиме сервер STUN не используется.");
             } else if(lanTab.Checked) {
                 Step(1,"Подключите оба ПК к одной сети",
                     "Если ПК в разных сетях, в Radmin VPN ведущий выбирает «Создать сеть», напарник —\n«Подключиться к сети» и вводит её название и пароль. Подойдёт и общая сеть Tailscale.");
                 Step(2,"Ведущий открывает комнату",
-                    "На обоих ПК откройте «Играть по сети» → «LAN / VPN». Нажмите «Создать комнату».\nОтправьте напарнику свой IPv4 через «Копировать IP» или возьмите его в VPN.");
+                    "На обоих ПК откройте «Другие способы» → «LAN / VPN». Нажмите «Создать комнату».\nОтправьте напарнику свой IPv4 через «Копировать IP» или возьмите его в VPN.");
                 Step(3,"Второй игрок подключается",
                     "Нажмите «Присоединиться». Введите номер комнаты из списка или IPv4 ведущего,\nзатем нажмите «Подключиться». Чтобы повторить поиск, введите R.");
             } else {
                 Step(1,"Ведущий отправляет приглашение",
-                    "На обоих ПК выберите «Интернет». Нажмите «Создать комнату» → «Копировать код».\nОтправьте код лично напарнику. В нём есть IP-адреса. По умолчанию STUN подбирается сам.");
+                    "Откройте «Другие способы» → «Два кода». Нажмите «Создать комнату» → «Копировать код».\nОтправьте код лично напарнику. В нём есть IP-адреса. По умолчанию STUN подбирается сам.");
                 Step(2,"Второй игрок отвечает",
                     "Нажмите «Присоединиться», вставьте приглашение и нажмите «Подключиться».\nВыберите «Копировать ответ» и сразу перешлите код ведущему.");
                 Step(3,"У ведущего около 25 секунд на подключение",
                     "Вставьте ответ напарника в своё поле и нажмите «Подключиться».\nЕсли время вышло, создайте новую комнату.");
             }
             Step(4,"Сверьте шесть цифр по голосовой связи",
-                "Если цифры различаются, отмените подключение. Если они совпали, ведущий\nнажимает «Код совпадает». После проверки игра запустится на обоих ПК.");
+                "Если цифры различаются, отмените подключение. Если они совпали, ведущий\nподтверждает совпадение. После проверки игра запустится на обоих ПК.");
             Step(5,"На обоих ПК выберите Play Local",
                 "Не закрывайте лаунчеры. На стартовом экране нажмите пробел и выберите Play Local.\nВыберите разных героев и подтвердите готовность. Уровень запускает ведущий.");
         }
@@ -278,6 +324,7 @@ internal sealed partial class OrbitalsPC {
 
     void Library() {
         if(working)return;
+        ClearCodeForm();
         portraitResult=-1;
         LoadLocalCover();
         Text=Brand;
@@ -309,9 +356,9 @@ internal sealed partial class OrbitalsPC {
         AcceptButton=null;
     }
 
-    async void OpenOrbitals(bool invitation=false) {
+    async void OpenOrbitals() {
         if(working)return;
-        if(!preview && pendingSource!=null) { Run("install"); return; }
+        if(!preview && pendingSource!=null) { Run("install");return; }
         bool updated=false;
         if(!preview && !CanService()){InstallPage();return;}
         if(!preview) {
@@ -344,10 +391,5 @@ internal sealed partial class OrbitalsPC {
         if(!preview && usingPreviousKit)
             hint.Text="После сбоя оставлены прежние компоненты. Повторить обновление можно в «Сервисе» через «Исправить файлы».";
         else if(updated)hint.Text="Компоненты обновлены. Сохранения и настройки на месте. Можно играть.";
-        if(invitation && !preview) {
-            NetworkPage();
-            online.Checked=true;
-            Run("web-join");
-        }
     }
 }

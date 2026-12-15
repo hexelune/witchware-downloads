@@ -9,6 +9,7 @@ int swr_audio_volume(void);
 void swr_audio_volume_set(int percent);
 void swr_audio_set_low_latency(int on);
 void swr_audio_submit_at(const float* stereo, unsigned frames, u64 sample_end);
+void swr_audio_submit_smx(const float* stereo, unsigned frames, u64 sample_end, unsigned valid);
 int swr_audio_read_pcm16(u64 address,unsigned frames,unsigned channels,float volume,float* stereo);
 void swr_audio_begin_update(SvcObj* o,unsigned blocks);
 void swr_audio_configure_effects(SvcObj* o,const u8* effects,u32 count,u32 stride);

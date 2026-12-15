@@ -25,6 +25,8 @@ typedef struct {
 } WinGamepad;
 
 void win_gamepads_init(void);
+void win_gamepads_ini(const char* key,const char* value);
+int win_gamepads_rumble_enabled(void);
 const char* win_gamepads_backend(void);
 void win_gamepads_poll(WinGamepad pads[WIN_GAMEPAD_SLOTS]);
 /* Buttons and axes only for the already assigned slots. Same thread as poll. */

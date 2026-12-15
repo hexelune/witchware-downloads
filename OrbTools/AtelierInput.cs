@@ -307,8 +307,61 @@ internal sealed partial class OrbitalsPC {
                 }
             }
         }
-        internal bool Buzz(PadDevice d) {
-            return d!=null && Devices.Contains(d) && rumble(d.Handle,18500,12000,270)!=0;
+        internal bool Buzz(PadDevice d,int strength=100) {
+            return strength>0 && strength<=100 && d!=null && Devices.Contains(d)
+                && rumble(d.Handle,(ushort)(185*strength),(ushort)(120*strength),270)!=0;
+        }
+    }
+
+    // XInput has no duration parameter. Stop the pulse independently of the UI
+    // message pump and synchronously on loss of focus or closing the page.
+    sealed class XboxPulse {
+        [StructLayout(LayoutKind.Sequential,Size=16)] struct State {}
+        [StructLayout(LayoutKind.Sequential)] internal struct Motors { internal ushort Low,High; }
+        [DllImport("XInput1_4.dll",ExactSpelling=true),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern uint XInputGetState(int slot,out State state);
+        [DllImport("XInput1_4.dll",ExactSpelling=true),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern uint XInputSetState(int slot,ref Motors motors);
+        readonly object gate=new object();
+        readonly Func<int,bool> connected;
+        readonly Func<int,Motors,bool> send;
+        System.Threading.Timer stop;
+        int active=-1;
+
+        internal XboxPulse():this(i=>{State state;return XInputGetState(i,out state)==0;},
+                                  (i,m)=>XInputSetState(i,ref m)==0) {}
+        internal XboxPulse(Func<int,bool> check,Func<int,Motors,bool> write) {connected=check;send=write;}
+
+        internal string Run(int strength) {
+            lock(gate) {
+                if(active>=0)return "Идёт проверка вибрации…";
+                if(strength<=0 || strength>100)return "Увеличьте силу вибрации.";
+                int slot=-1;
+                for(int i=0;i<4;i++)if(connected(i)) {
+                    if(slot>=0)return "Для проверки оставьте один геймпад Xbox.";
+                    slot=i;
+                }
+                if(slot<0)return "Геймпад XInput не найден. Проверьте подключение.";
+                var motors=new Motors {Low=(ushort)(185*strength),High=(ushort)(120*strength)};
+                if(!send(slot,motors))return "XInput не принял команду вибрации.";
+                active=slot;
+                try {
+                    var token=new object();
+                    pulseId=token;
+                    stop=new System.Threading.Timer(id=>{lock(gate)if(id==pulseId)Stop();},token,270,-1);
+                } catch {Stop();throw;}
+                return "Импульс отправлен через XInput  ·  "+strength+" %";
+            }
+        }
+        object pulseId;
+        internal void Stop(){
+            lock(gate) {
+                pulseId=null;
+                if(stop!=null)stop.Dispose();
+                stop=null;
+                if(active>=0)send(active,new Motors());
+                active=-1;
+            }
         }
     }
 
@@ -331,7 +384,7 @@ internal sealed partial class OrbitalsPC {
         internal string Brand { get {return Current==null?"":Current.Brand;} }
         bool Blocked {
             get {return disposed || Paused || owner.Disposing || owner.IsDisposed || owner.preview ||
-                        owner.working || owner.trackedGame!=null;}
+                        (owner.working && (owner.roomPhase=="" || owner.preparingForPlay || owner.inGame)) || owner.trackedGame!=null;}
         }
         internal AtelierInputController(OrbitalsPC form) {
             owner=form;
@@ -379,7 +432,7 @@ internal sealed partial class OrbitalsPC {
         }
         internal bool HasFocus(Form form) {
             return !Blocked && form!=null && !form.IsDisposed && form.IsHandleCreated &&
-                (form==owner || form==Test || ((form is QuickGuide || form is AdventureBook || form is IncidentBook || form is ActivationWindow || form is ReleaseWindow ||
+                (form==owner || form==Test || ((form is VirtualLanChoice || form is QuickGuide || form is AdventureBook || form is IncidentBook || form is ActivationWindow || form is ReleaseWindow ||
                  form is SaveDesk || form is ModDesk || form is RemovalDialog) && form.Owner==owner)) &&
                 Form.ActiveForm==form && form.Visible && form.Enabled && GetForegroundWindow()==form.Handle;
         }
@@ -469,6 +522,9 @@ internal sealed partial class OrbitalsPC {
         }
         internal bool Buzz() {
             return Test!=null && HasFocus(Test) && started && sdl.Buzz(Current);
+        }
+        internal bool TestStrength(int strength) {
+            return HasFocus(owner) && started && sdl.Buzz(Current,strength);
         }
         static void FindControls(Control root,List<Control> list) {
             foreach(Control c in root.Controls) {

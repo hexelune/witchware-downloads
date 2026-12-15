@@ -75,6 +75,7 @@ internal sealed partial class OrbitalsPC {
         internal string Glyph;
         internal int LevelNumber;
         internal bool Utility, Caption, Grimoire;
+        internal string Subtitle;
         bool hover,held;
         public Key() {
             FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0;
@@ -131,6 +132,22 @@ internal sealed partial class OrbitalsPC {
             var g=e.Graphics; int w=Width,h=Height,dy=Enabled && held?2:0;
             Fill(g,Parent.BackColor,0,0,Width,Height);
             if(Grimoire && Enabled){PaintGrimoire(g,dy);return;}
+            if(Subtitle!=null) {
+                bool lit=hover || (Focused && ShowFocusCues), rose=BackColor==Ice;
+                Color face=rose?(lit?Blush:Ice):(lit?H(0x382c51):PanelColor), text=rose?Ink:Pale;
+                Tile(g,rose?H(0xac386b):lit?Lilac:Edge,0,dy,w,h-dy,7);
+                Tile(g,face,1,1+dy,w-2,h-4,6);
+                Tile(g,rose?H(0xff9dc1):H(0x443463),16,dy+18,44,44,5);
+                Mark(g,Glyph,38,40+dy,rose?Ink:Lilac);
+                using(var bold=new Font("Segoe UI",18,FontStyle.Bold,GraphicsUnit.Pixel))
+                using(var small=new Font("Segoe UI",15,GraphicsUnit.Pixel)){
+                    TextRenderer.DrawText(g,Text,bold,new Rectangle(75,dy+12,w-120,29),text,Mid);
+                    TextRenderer.DrawText(g,Subtitle,small,new Rectangle(75,dy+40,w-106,26),rose?H(0x441533):Muted,Mid);
+                }
+                BitmapGlyph(g,"#.../##../.##./..##/.##./##../#...",w-25,40+dy,2,text);
+                if(Focused && ShowFocusCues)ControlPaint.DrawFocusRectangle(g,new Rectangle(6,dy+5,w-12,h-14),text,face);
+                return;
+            }
             Color fg=Pale, accent=Lilac;
             if(Caption) {
                 if(Enabled && hover) Fill(g,Glyph=="exit"?H(0xab295a):PanelColor,0,0,w,h);
@@ -401,11 +418,17 @@ internal sealed partial class OrbitalsPC {
         parent.Controls.Add(combo);return combo;
     }
 
-    Key settingsButton, localPlay, levelEntry, levelBack, firstLevel;
+    Key settingsButton, localPlay, levelEntry, levelBack, firstLevel, virtualEntry, roomBack;
     Panel options, videoPage, controlPage, levels;
     Rectangle levelClickArea;
     int levelClickAt;
-    Tab videoTab,inputTab;
+    Tab videoTab,inputTab,padTab;
+    Panel padPage;
+    TrackBar leftZone,rightZone,rumblePercent;
+    CheckBox padVibration,padXbox;
+    Key padTest;
+    Label padHint;
+    readonly XboxPulse xboxPulse=new XboxPulse();
     ComboBox resolution,windowMode,vsync,frameMeter,keyPlayer,lang,optButtons,optPreset;
     CheckBox checkFlashes;
     bool probeNext;
@@ -441,12 +464,13 @@ internal sealed partial class OrbitalsPC {
         netPane=new Panel{Bounds=home.ClientRectangle,BackColor=Ink};
         home.Controls.Add(netPane);
         roomNet=NetworkOption("Комната",0,110,"room");
-        online=NetworkOption("Интернет",118,116,"web");
-        directNet=NetworkOption("По IP",242,90,"direct");
-        localNet=NetworkOption("LAN / VPN",340,116,"lan");
+        roomNet.Visible=false;
+        online=NetworkOption("Два кода",0,156,"web");
+        directNet=NetworkOption("По IP",166,126,"direct");
+        localNet=NetworkOption("LAN / VPN",302,154,"lan");
         roomNet.Checked=true;
         foreach(var mode in new[]{roomNet,online,directNet,localNet})
-            mode.CheckedChanged+=delegate { if(mode.Checked)HomeHint(); };
+            mode.CheckedChanged+=delegate { if(mode.Checked){LayoutRoomActions();HomeHint();} };
         hint=TextAt(this,"",AreaX-2,159,AreaW+4,53,15,Muted);
         hint.BringToFront();
         Btn(netPane,"Создать комнату",0,117,222,55,Ice,()=>Run(localNet.Checked?"host":"web-host"),"host");
@@ -454,6 +478,10 @@ internal sealed partial class OrbitalsPC {
         localPlay=Btn(netPane,"К игре",0,186,AreaW,51,PanelColor,Home,"back");
         levelEntry=Btn(netPane,"Тест уровней",234,186,222,51,PanelColor,OpenLevels,"levels");
         levelEntry.Visible=false;
+        roomBack=Btn(netPane,"Назад",0,186,222,51,PanelColor,NetworkPage,"back");
+        virtualEntry=Btn(netPane,"Виртуальная LAN",234,186,222,51,PanelColor,OpenVirtualLan,"lan");
+        tips.SetToolTip(virtualEntry,"Для двух ПК с Wintun. Перед запуском выберите роль.");
+        LayoutRoomActions();
         // The second click of a double-click can hit a row on the new page.
         levelEntry.MouseDown+=delegate(object sender,MouseEventArgs e) {
             if(e.Button!=MouseButtons.Left) return;
@@ -520,10 +548,21 @@ internal sealed partial class OrbitalsPC {
         BuildPerformanceReport();
         BuildLibrary();
         BuildHub();
+        BuildRoomScreens();
     }
     void SetLevelEntry(bool available) {
         localPlay.Width=available?222:AreaW;
         levelEntry.Visible=available;
+        LayoutRoomActions();
+    }
+    void LayoutRoomActions() {
+        // Keep localPlay.Width as the existing level availability signal for the hub.
+        bool compact=localPlay.Width<AreaW;
+        localPlay.Visible=false;
+        roomBack.Visible=virtualEntry.Visible=true;
+        roomBack.Width=compact?104:222;
+        virtualEntry.SetBounds(compact?114:234,186,compact?180:222,51);
+        levelEntry.SetBounds(compact?304:234,186,compact?152:222,51);
     }
     void BuildLevels() {
         levelBack=Btn(this,"Назад",AreaX+AreaW-148,41,148,42,PanelColor,CloseLevels,"back");
@@ -596,16 +635,18 @@ internal sealed partial class OrbitalsPC {
     void BuildOptions() {
         options=new Panel {Bounds=new Rectangle(AreaX,98,AreaW,404),BackColor=Ink,Visible=false};
         Controls.Add(options);
-        videoTab=OptionTab("Экран",0,103);
-        inputTab=OptionTab("Управление",111,133);
-        soundTab=OptionTab("Звук",252,84);
-        systemTab=OptionTab("Система",344,112);
+        videoTab=OptionTab("Экран",0,75);
+        inputTab=OptionTab("Управление",81,114);
+        padTab=OptionTab("Геймпад",201,90);
+        soundTab=OptionTab("Звук",297,63);
+        systemTab=OptionTab("Система",366,90);
         videoPage=new Panel {Bounds=new Rectangle(0,57,AreaW,276),BackColor=Ink};
         controlPage=new Panel {Bounds=videoPage.Bounds,BackColor=Ink,Visible=false};
         options.Controls.Add(videoPage);options.Controls.Add(controlPage);
         soundPage=new Panel {Bounds=videoPage.Bounds,BackColor=Ink,Visible=false};
         systemPage=new Panel {Bounds=videoPage.Bounds,BackColor=Ink,Visible=false};
         options.Controls.Add(soundPage);options.Controls.Add(systemPage);
+        BuildPadOptions();
         const int col=175;
         optPreset=Choice(videoPage,"Профиль",0,col,ProfileNames);
         resolution=Choice(videoPage,"Разрешение",48,col,"2560 × 1440  ·  QHD","2880 × 1620","3200 × 1800","3840 × 2160  ·  4K","1920 × 1080  ·  Full HD");
@@ -647,6 +688,91 @@ internal sealed partial class OrbitalsPC {
         Btn(options,"Отмена",0,346,180,47,PanelColor,Home);
         Btn(options,"Сохранить",192,346,264,47,Ice,SaveOptions);
     }
+    // Keep the native slider's keyboard, accessibility and pointer handling.
+    sealed class PadSlider : TrackBar {
+        internal PadSlider(){
+            SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            var g=e.Graphics;
+            g.Clear(BackColor);
+            int y=Height/2,x=11+(Width-22)*Value/Maximum;
+            Tile(g,Edge,5,y-3,Width-10,6,2);
+            if(Value>0)Tile(g,Enabled?Lilac:InactiveLine,5,y-3,x-5,6,2);
+            Tile(g,Enabled?(Focused?Gold:Ice):InactiveInk,x-6,y-9,12,18,3);
+            if(Focused && ShowFocusCues)ControlPaint.DrawFocusRectangle(g,new Rectangle(1,1,Width-2,Height-2),Pale,Ink);
+        }
+        protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
+        protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
+    }
+    TrackBar PadPercent(string caption,int y,int maximum,int step) {
+        var slider=new PadSlider {Minimum=0,Maximum=maximum,SmallChange=step,LargeChange=step,
+            TickStyle=TickStyle.None,AutoSize=false,Bounds=new Rectangle(152,y,236,34),
+            BackColor=Ink,AccessibleName=caption,Cursor=Cursors.Hand};
+        padPage.Controls.Add(slider);
+        var percent=TextAt(padPage,"0 %",390,y,66,34,16,Pale,true);
+        percent.TextAlign=ContentAlignment.MiddleRight;
+        slider.ValueChanged+=delegate{percent.Text=slider.Value+" %";slider.Invalidate();};
+        return slider;
+    }
+    void BuildPadOptions() {
+        padPage=new Panel {Bounds=videoPage.Bounds,BackColor=Ink,Visible=false};
+        options.Controls.Add(padPage);
+        padTab.CheckedChanged+=delegate{padPage.Visible=padTab.Checked;};
+        TextAt(padPage,"Мёртвые зоны",0,0,144,24,16,Blush,true);
+        TextAt(padPage,"При дрейфе стика увеличьте значение.",150,1,306,23,14,Muted);
+        TextAt(padPage,"Левый стик",0,27,146,34,15,Pale,true).TextAlign=ContentAlignment.MiddleLeft;
+        leftZone=PadPercent("Мёртвая зона левого стика",27,30,1);
+        TextAt(padPage,"Правый стик",0,65,146,34,15,Pale,true).TextAlign=ContentAlignment.MiddleLeft;
+        rightZone=PadPercent("Мёртвая зона правого стика",65,30,1);
+        padVibration=new ThemeCheck {Text="Вибрация",Bounds=new Rectangle(3,110,147,34),ForeColor=Pale,BackColor=Ink};
+        padPage.Controls.Add(padVibration);
+        rumblePercent=PadPercent("Сила вибрации",110,100,5);
+        padXbox=new ThemeCheck {Text="Только Xbox (XInput)",Bounds=new Rectangle(3,150,201,34),ForeColor=Pale,BackColor=Ink};
+        padPage.Controls.Add(padXbox);
+        TextAt(padPage,"Если Xbox не вибрирует в игре",208,150,248,34,14,Muted).TextAlign=ContentAlignment.MiddleLeft;
+        tips.SetToolTip(padVibration,"Этот же переключатель доступен в игре по F10. При силе 0 % вибрации нет.");
+        tips.SetToolTip(padXbox,"Игра будет видеть только контроллеры XInput. На навигацию по лаунчеру это не влияет.");
+        padHint=TextAt(padPage,"",0,186,AreaW,30,14,Muted);
+        padHint.TextAlign=ContentAlignment.MiddleLeft;
+        padTest=Btn(padPage,"Проверить вибрацию",0,225,266,45,PanelColor,TestPadOptions,"offline");
+        Btn(padPage,"Сбросить",278,225,178,45,PanelColor,delegate {LoadPadOptions(new GameOptions.Values());});
+        padPage.Paint+=delegate(object sender,PaintEventArgs e){Fill(e.Graphics,Edge,0,104,AreaW,1);};
+        padVibration.CheckedChanged+=delegate {RefreshPadOptions();};
+        rumblePercent.ValueChanged+=delegate {RefreshPadOptions();};
+        padXbox.CheckedChanged+=delegate {RefreshPadOptions();};
+        padPage.VisibleChanged+=delegate {RefreshPadOptions();};
+        Deactivate+=delegate{xboxPulse.Stop();};
+        Disposed+=delegate{xboxPulse.Stop();};
+    }
+    void LoadPadOptions(GameOptions.Values o) {
+        leftZone.Value=o.LeftZone;
+        rightZone.Value=o.RightZone;
+        rumblePercent.Value=o.RumblePercent;
+        padVibration.Checked=o.Vibration;
+        padXbox.Checked=o.XboxOnly;
+        RefreshPadOptions();
+    }
+    void RefreshPadOptions() {
+        xboxPulse.Stop();
+        rumblePercent.Enabled=padVibration.Checked;
+        padTest.Enabled=padVibration.Checked && rumblePercent.Value>0;
+        padHint.Text=!padVibration.Checked?"Вибрация выключена. Включите здесь или в игре по F10.":
+            rumblePercent.Value==0?"При 0 % вибрация отключена. Увеличьте силу для проверки.":
+            padXbox.Checked?"Для проверки оставьте подключённым один геймпад Xbox.":
+            "Проверка всех кнопок и стиков — F8.";
+    }
+    void TestPadOptions() {
+        if(!padPage.Visible || !padTest.Enabled || working || trackedGame!=null || preview || Form.ActiveForm!=this)return;
+        int strength=rumblePercent.Value;
+        try {
+            if(padXbox.Checked)padHint.Text=xboxPulse.Run(strength);
+            else if(atelierInput==null || atelierInput.Current==null)padHint.Text="Подключите геймпад и нажмите на нём кнопку.";
+            else padHint.Text=atelierInput.TestStrength(strength)?"Импульс отправлен  ·  "+strength+" %":
+                "Нет отклика. Для Xbox попробуйте режим XInput.";
+        } catch(DllNotFoundException){padHint.Text="На этом ПК нет XInput 1.4.";}
+        catch(EntryPointNotFoundException){padHint.Text="Эта версия XInput не поддерживается.";}
+    }
     void OpenOptions() {
         if(working) return;
         try { editing=GameOptions.Load(Game); }
@@ -664,6 +790,7 @@ internal sealed partial class OrbitalsPC {
         frameMeter.SelectedIndex=o.FpsCounter?1+o.FpsCorner:0;
         optButtons.SelectedIndex=buttons.SelectedIndex;
         keyPlayer.SelectedIndex=o.KeyboardPlayer==2?1:0;
+        LoadPadOptions(o);
         lang.SelectedIndex=Math.Max(0,Array.IndexOf(Languages,o.Language));
         volume.Value=o.Volume; volumeValue.Text=o.Volume+" %";
         videoTab.Checked=true;
@@ -681,6 +808,11 @@ internal sealed partial class OrbitalsPC {
             if(o.FpsCounter)o.FpsCorner=frameMeter.SelectedIndex-1;
             o.ButtonLayout=Layouts[optButtons.SelectedIndex];
             o.KeyboardPlayer=keyPlayer.SelectedIndex+1;
+            o.LeftZone=leftZone.Value;
+            o.RightZone=rightZone.Value;
+            o.RumblePercent=rumblePercent.Value;
+            o.Vibration=padVibration.Checked;
+            o.XboxOnly=padXbox.Checked;
             o.Language=Languages[lang.SelectedIndex];
             o.Volume=volume.Value;
             bool profileChanged=optPreset.SelectedIndex!=ReadProfileIndex();

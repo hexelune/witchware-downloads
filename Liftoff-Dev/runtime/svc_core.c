@@ -837,9 +837,11 @@ static void smx_tick(void){
     if(!g_smx_deadline || now>g_smx_deadline+50000000ull) g_smx_deadline=now;
     if(now<g_smx_deadline){ pm_unlock(&g_smx_lk); return; }
     memset(mix,0,sizeof mix);
+    u32 valid=0;
     for(SmxStream* s=g_smx;s;s=s->next){
       if(!s->opened) continue;
-      smx_pull(s,mix,SWR_AUDIO_FRAMES);
+      u32 taken=smx_pull(s,mix,SWR_AUDIO_FRAMES);
+      if(taken>valid) valid=taken;
       /* the SDK writes when its data event says there is room */
       if(s->data_ev) kevent_signal(s->data_ev);
       if(!s->stat_time || now-s->stat_time>=5000000000ull){
@@ -852,7 +854,7 @@ static void smx_tick(void){
     u64 end=g_smx_deadline+5000000ull;
     g_smx_deadline=end;
     pm_unlock(&g_smx_lk);
-    swr_audio_submit_at(mix,SWR_AUDIO_FRAMES,end);
+    swr_audio_submit_smx(mix,SWR_AUDIO_FRAMES,end,valid);
   }
 }
 

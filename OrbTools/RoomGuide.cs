@@ -1,0 +1,366 @@
+// Hex3lune's WitchWare. AGPL-3.0 with the terms of Liftoff-Dev/NOTICE.txt.
+using System;
+using System.Drawing;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+
+internal sealed partial class OrbitalsPC {
+    Panel roomStart,codePane,roomSheet;
+    Key hostRoom,joinRoom,moreWays,enterRoom,roomPaste,roomCopy,roomDiscord,roomOK,roomLog;
+    TextBox roomCode;
+    Label codeFeedback,codeIntro,codeHint,codeCaption,discordCard;
+    Key leaveEntry,roomSettings;
+    Panel roomFooter;
+    string queuedCode;
+    bool viaDiscord,inviteOptIn;
+
+    Key RouteCard(Control p,string caption,string sub,int y,string glyph,bool primary,Action go) {
+        var b=Btn(p,caption,0,y,AreaW,83,primary?Ice:PanelColor,go,glyph);
+        b.Subtitle=sub;
+        b.AccessibleName=caption;
+        b.AccessibleDescription=sub;
+        return b;
+    }
+    const string RoomPrivacy="Напарник и узел связи n0 видят ваш IP.\nРоутер может временно открыть порт через UPnP.";
+    void BuildRoomScreens() {
+        BuildRoomFooter();
+        roomStart=new Panel {Bounds=home.ClientRectangle,BackColor=Ink,Visible=false};
+        codePane=new Panel {Bounds=home.ClientRectangle,BackColor=Ink,Visible=false};
+        home.Controls.Add(roomStart);home.Controls.Add(codePane);
+        TextAt(roomStart,"Вдвоём на разных ПК",0,0,AreaW,29,17,Lilac,true);
+        hostRoom=RouteCard(roomStart,"Создать комнату","Я приглашу напарника",43,"host",true,
+            delegate { if(!preview && roomStart.Visible && !working){roomNet.Checked=true;Run("web-host");} });
+        joinRoom=RouteCard(roomStart,"Войти по коду","У меня есть приглашение",138,"join",false,()=>EnterRoom());
+        TextAt(roomStart,RoomPrivacy,0,245,AreaW,61,15,Muted);
+        roomStart.Paint+=delegate(object s,PaintEventArgs e){Fill(e.Graphics,Edge,0,313,AreaW,1);};
+        Btn(roomStart,"К игре",0,342,153,49,PanelColor,Home,"back");
+        moreWays=Btn(roomStart,"Другие способы",166,342,290,49,PanelColor,MoreWays,"lan");
+        tips.SetToolTip(moreWays,"Виртуальная LAN, общая сеть, прямой IP и два кода");
+        codeIntro=TextAt(codePane,"",0,0,AreaW,53,16,Pale);
+        codeCaption=TextAt(codePane,"Приглашение",0,79,AreaW,26,15,Lilac,true);
+        roomCode=new TextBox {Bounds=new Rectangle(0,118,300,38),MaxLength=8192,Font=new Font("Segoe UI",18,GraphicsUnit.Pixel),
+            BackColor=PanelColor,ForeColor=Pale,BorderStyle=BorderStyle.FixedSingle,UseSystemPasswordChar=true,
+            AccessibleName="Код приглашения",TabIndex=0};
+        codePane.Controls.Add(roomCode);
+        roomCode.TextChanged+=delegate{ValidateRoomCode();};
+        roomPaste=Btn(codePane,"Вставить",312,111,144,46,PanelColor,delegate{
+            try {
+                roomCode.Clear();
+                string text=Clipboard.GetText().Trim();
+                if(text.Length<1 || text.Length>8192) {
+                    codeFeedback.Text="Скопируйте одно приглашение целиком.";
+                    codeFeedback.ForeColor=Gold;return;
+                }
+                roomCode.Text=text;
+                ValidateRoomCode();
+                if(enterRoom.Enabled)enterRoom.Select();else roomCode.SelectAll();
+            } catch(System.Runtime.InteropServices.ExternalException) {
+                codeFeedback.Text="Буфер обмена занят. Попробуйте ещё раз.";
+            }
+        });
+        codeFeedback=TextAt(codePane,"",0,174,AreaW,58,15,Gold,true);
+        codeHint=TextAt(codePane,RoomPrivacy,0,242,AreaW,85,15,Muted);
+        leaveEntry=Btn(codePane,"Назад",0,342,153,49,PanelColor,NetworkPage,"back");
+        enterRoom=Btn(codePane,"Подключиться",166,342,290,49,Ice,JoinByCode,"join");
+        discordCard=TextAt(codePane,"Orbitals   ·   Комната для двоих",0,78,AreaW,82,19,Pale,true);
+        discordCard.BackColor=PanelColor;discordCard.TextAlign=ContentAlignment.MiddleCenter;
+        discordCard.Visible=false;
+        BuildRoomSheet();
+    }
+
+    void ClearCodeForm(){
+        if(codePane==null)return;
+        codePane.Visible=false;
+        roomCode.Clear();
+        viaDiscord=false;
+        AcceptButton=null;
+    }
+    void MoreWays() {
+        if(working || !home.Visible)return;
+        ClearCodeForm();roomStart.Visible=playHub.Visible=false;
+        netPane.Visible=true;
+        title.Text="Другие способы";
+        hint.Parent=netPane;
+        hint.SetBounds(0,57,AreaW,56);
+        hint.Visible=true; hint.BringToFront();
+        if(roomNet.Checked)online.Checked=true;
+        HomeHint();
+        (online.Checked?online:directNet.Checked?directNet:localNet).Select();
+    }
+    void EnterRoom(string code=null,bool fromDiscord=false) {
+        if(working || !home.Visible)return;
+        RoomNavigation(true);
+        playHub.Visible=netPane.Visible=roomStart.Visible=hint.Visible=false;
+        codePane.Visible=true;
+        codePane.BringToFront();
+        title.Text=fromDiscord?"Вход из Discord":"Войти по коду";
+        codeIntro.Text=fromDiscord?"Получено приглашение в Orbitals. Подключайтесь,\nтолько если вы знаете ведущего.":
+            "Скопируйте код из сообщения напарника.\nСпособ подключения определится автоматически.";
+        viaDiscord=fromDiscord;
+        discordCard.Visible=fromDiscord;
+        codeCaption.Visible=roomCode.Visible=roomPaste.Visible=!fromDiscord;
+        leaveEntry.Text=fromDiscord?"Отклонить":"Назад";
+        roomCode.Text=code??"";
+        ValidateRoomCode();
+        if(fromDiscord){
+            codeFeedback.Text="Приглашение получено. Код вводить не нужно.";
+            leaveEntry.Select();
+        } else roomCode.Select();
+    }
+    static bool IsRoomCode(string s) {
+        return s!=null && s.Length==75 && Regex.IsMatch(s,@"\AWWQ1-[A-Za-z0-9_-]{69}[AQgw]\z");
+    }
+    void ValidateRoomCode(){
+        if(enterRoom==null || !codePane.Visible)return;
+        string s=roomCode.Text.Trim(),warning=RoomPrivacy,mode=null;
+        if(IsRoomCode(s))mode="Комната";
+        else if(s.Length==75 && s.StartsWith("WWL1-",StringComparison.Ordinal) &&
+                IsRoomCode("WWQ1-"+s.Substring(5))) {
+            mode="Виртуальная LAN";
+            warning="Wintun создаст адаптер. Нужны права администратора.\nДрайвер может остаться. Напарник и n0 видят ваш IP.\nВозможен временный проброс порта через UPnP.";
+        } else if(Regex.IsMatch(s,@"\AIP1-[A-Za-z0-9_-]{32}\z")){
+            mode="По IP";warning="Соединение с ПК ведущего напрямую.\nВедущий увидит ваш IP.";
+        } else if(Regex.IsMatch(s,@"\AORB[12]-H-[A-Za-z0-9_-]+\z")){
+            mode="Два кода";warning="После входа отправьте ответ ведущему лично.\nВ кодах есть IP. Используются STUN Google или Twilio.";
+        }
+        enterRoom.Enabled=mode!=null;
+        codeHint.Text=warning;
+        codeFeedback.ForeColor=mode!=null?H(0x95ead2):s.Length==0?Muted:Gold;
+        codeFeedback.Text=mode!=null?mode+"  ·  Код распознан":s.Length==0?"Можно вставить код сочетанием Ctrl+V.":
+            Regex.IsMatch(s,@"\AORB[12]-J-")?"Это ответ для ведущего. Попросите приглашение.":
+            Regex.IsMatch(s,@"\A[0-9 ]{6,7}\z")?"Шесть цифр нужны для сверки. Вставьте приглашение из сообщения ведущего.":
+            "Код не распознан. Скопируйте приглашение целиком, без текста сообщения.";
+        AcceptButton=mode!=null && !viaDiscord?enterRoom:null;
+    }
+    void JoinByCode(){
+        if(working || !codePane.Visible || !enterRoom.Enabled || preview)return;
+        string code=roomCode.Text.Trim();
+        bool vlan=code.StartsWith("WWL1-",StringComparison.Ordinal);
+        if(code.StartsWith("IP1-",StringComparison.Ordinal))directNet.Checked=true;
+        else if(code.StartsWith("ORB",StringComparison.Ordinal))online.Checked=true;
+        else roomNet.Checked=true;
+        ClearCodeForm();
+        Run("web-join",virtualLan:vlan,invitation:code);
+    }
+
+    Label sheetStep,sheetTime,sheetMain,sheetNote;
+    bool roomDetails,roomWarning;
+    System.Windows.Forms.Timer roomTimer;
+    System.Diagnostics.Stopwatch roomAge=new System.Diagnostics.Stopwatch();
+    string roomPhase="";
+    void BuildRoomSheet(){
+        roomSheet=new Panel {Bounds=new Rectangle(0,0,AreaW,277),BackColor=Ink,Visible=false};
+        busy.Controls.Add(roomSheet);
+        roomSheet.Paint+=delegate(object sender,PaintEventArgs e) {
+            Tile(e.Graphics,PanelColor,0,0,AreaW,142,7);
+            int step=roomPhase=="start"?3:roomPhase=="search" || roomPhase=="invite"?1:2;
+            for(int i=1;i<=3;i++)Fill(e.Graphics,i<=step?Ice:Edge,19+(i-1)*142,24,134,4);
+        };
+        sheetStep=TextAt(roomSheet,"",16,42,255,28,15,Lilac,true);
+        sheetTime=TextAt(roomSheet,"",261,42,177,28,15,Gold,true);
+        sheetTime.TextAlign=ContentAlignment.TopRight;
+        sheetMain=TextAt(roomSheet,"",15,69,AreaW-30,62,23,Pale,true);
+        sheetStep.BackColor=sheetTime.BackColor=sheetMain.BackColor=PanelColor;
+        roomCopy=Btn(roomSheet,"Копировать код",0,155,220,48,Ice,delegate{
+            if(!CanShare)return;
+            try {Clipboard.SetText(shareCode);roomCopy.Text="Скопировано";sheetNote.Text="Отправьте код лично напарнику. В ответ ничего копировать не нужно.";}
+            catch(System.Runtime.InteropServices.ExternalException){sheetNote.Text="Буфер обмена занят. Повторите копирование.";}
+        },"room");
+        roomDiscord=Btn(roomSheet,"Через Discord",232,155,224,48,PanelColor,ToggleInvite,"discord");
+        roomOK=Btn(roomSheet,"Цифры совпадают",0,155,AreaW,48,Ice,delegate{
+            if(working && confirming && roomPhase=="digits" && action=="web-host" && !preview) Send();
+        });
+        sheetNote=TextAt(roomSheet,"",0,217,AreaW,59,15,Muted);
+        roomLog=Btn(busy,"Журнал",0,283,248,45,PanelColor,ToggleRoomLog,"guide");
+        roomLog.Visible=false;
+        roomTimer=new System.Windows.Forms.Timer {Interval=500};
+        roomTimer.Tick+=delegate{TickRoom();};
+        Disposed+=delegate{roomTimer.Dispose();};
+    }
+    bool CanShare {get{return working && !roomCancelled && roomPhase=="invite" && action=="web-host" &&
+        roomAge.IsRunning && roomAge.Elapsed.TotalSeconds<180 && !String.IsNullOrEmpty(shareCode);}}
+    void TickRoom(){
+        if(!CanShare){
+            roomTimer.Stop();
+            if(roomPhase=="invite"){
+                roomCopy.Enabled=roomDiscord.Enabled=false;
+                title.Text="Время вышло";
+                hint.Text="Это приглашение больше не действует. Вернитесь к подключению и создайте новую комнату.";
+                sheetMain.Text="Приглашение истекло";
+                sheetTime.Text="0:00";
+                sheetNote.Text="Если напарник не вошёл, создайте новую комнату.";
+                RevokeInvite();
+            }
+            return;
+        }
+        int secs=180-(int)roomAge.Elapsed.TotalSeconds;
+        sheetTime.Text="Осталось  "+(secs/60)+":"+(secs%60).ToString("00");
+    }
+    void ToggleInvite(){
+        if(!CanShare || VirtualRoom || !IsRoomCode(shareCode))return;
+        if(inviteOptIn){RevokeInvite();sheetNote.Text="Приглашение убрано из Discord. Код комнаты всё ещё действует.";return;}
+        if(!preview && (presence==null || !discordLive)){sheetNote.Text="Откройте Discord на ПК и дождитесь подключения. Или нажмите «Копировать код».";return;}
+        if(!preview && MessageBox.Show(this,"Передать приглашение этой комнаты в Discord? Те, кому Discord показывает вашу активность, смогут попробовать войти. На это время Discord может показать «Играет». Сообщения автоматически не отправляются.\n\nСверьте шесть цифр с напарником перед запуском.","Вход через Discord",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        if(!CanShare)return;
+        inviteOptIn=true;
+        roomDiscord.Text="Убрать из Discord";
+        sheetNote.Text="Жду подтверждения Discord. Если вход недоступен, отправьте код лично.";
+        PublishPresence();
+    }
+    void RevokeInvite(){
+        if(!inviteOptIn)return;
+        inviteOptIn=false;roomDiscord.Text="Через Discord";
+        if(presence!=null)PublishPresence();
+    }
+    void EndRoomSheet(){
+        roomTimer.Stop();roomAge.Reset();
+        RevokeInvite();
+        roomDetails=roomWarning=false;
+        roomLog.Width=248;
+        roomSheet.Visible=roomLog.Visible=false;
+        roomPhase="";
+        queuedCode=null;
+    }
+    void ToggleRoomLog(){
+        if(!working || roomPhase=="")return;
+        roomDetails=!roomDetails;
+        roomLog.Text=roomDetails?"К подключению":"Журнал";
+        roomSheet.Visible=!roomDetails;
+        output.Visible=roomDetails;
+        if(roomDetails){output.SelectionStart=output.TextLength;output.ScrollToCaret();}
+        else roomSheet.BringToFront();
+        telemetry.Visible=roomDetails && roomPhase=="start" && telemetry.Text.Length>0;
+    }
+    void RoomStep(string phase) {
+        if(!working || !RelayRoom || preparingForPlay || roomCancelled)return;
+        bool host=action=="web-host";
+        if(phase!="invite"){roomTimer.Stop();roomAge.Reset();RevokeInvite();}
+        roomPhase=phase;
+        roomDetails=false;
+        roomLog.Text="Журнал";roomLog.Visible=true;
+        output.Visible=telemetry.Visible=bar.Visible=copy.Visible=pair.Visible=request.Visible=submit.Visible=answer.Visible=false;
+        roomSheet.Visible=true;roomSheet.BringToFront();roomSheet.Invalidate();
+        roomLog.BringToFront();
+        roomCopy.Visible=roomDiscord.Visible=roomOK.Visible=false;
+        if(phase=="search")telemetry.Text="";
+        AcceptButton=null;
+        sheetMain.Font=phase=="digits"?pair.Font:title.Font;
+        sheetMain.ForeColor=phase=="digits"?Gold:Pale;
+        sheetTime.Text="";
+        sheetNote.SetBounds(0,165,AreaW,107);
+        sheetNote.ForeColor=Muted;
+        sheetStep.Text="1 из 3   ·   Приглашение";
+        if(phase=="invite") {
+            title.Text=VirtualRoom?"Виртуальная LAN":"Комната готова";
+            hint.Text="Скопируйте код и отправьте его лично напарнику.\nУ себя он выбирает «Играть по сети» → «Войти по коду».";
+            sheetMain.Text="Ждём напарника";
+            roomCopy.Text="Копировать код";roomCopy.Visible=roomCopy.Enabled=true;
+            roomDiscord.Visible=roomDiscord.Enabled=!VirtualRoom && IsRoomCode(shareCode);
+            roomCopy.Width=roomDiscord.Visible?220:AreaW;
+            sheetNote.SetBounds(0,216,AreaW,60);
+            sheetNote.Text=roomDiscord.Visible?"Можно пригласить через настольный Discord.\nОткройте WitchWare на обоих ПК.":"Оставьте окно открытым. Ответный код не нужен.";
+            roomAge.Restart();TickRoom();roomTimer.Start();roomCopy.Select();
+        } else if(phase=="versions"){
+            title.Text="Напарник найден";
+            hint.Text="Сверяем версии игры и моды. Это может занять до 30 секунд. Повторно отправлять приглашение не нужно.";
+            sheetStep.Text="2 из 3   ·   Проверка";
+            sheetMain.Text="Сверяем версии…";
+            sheetNote.Text="Через несколько секунд здесь появятся цифры для сверки.";
+        } else if(phase=="digits") {
+            title.Text="Сверьте цифры";
+            hint.Text="Сравните шесть цифр голосом. Если они разные,\nотмените подключение и создайте новую комнату.";
+            sheetStep.Text="2 из 3   ·   Проверка";
+            sheetTime.Text=host?"Вы ведущий":"Вы напарник";
+            sheetMain.Text=pair.Text.Length==6?pair.Text.Insert(3,"  "):pair.Text;
+            roomOK.Visible=host && confirming;
+            if(host)sheetNote.SetBounds(0,213,AreaW,64);
+            sheetNote.Text=roomWarning?"Сборки или моды различаются. Сверьте изменения с напарником перед запуском.":
+                VirtualRoom?"После сверки каждый подтверждает запрос Windows на своём ПК.":
+                host?"Подтверждает только ведущий. У напарника игра запустится автоматически.":"Назовите цифры ведущему. Как только он подтвердит совпадение, игра запустится автоматически.";
+            if(roomWarning)sheetNote.ForeColor=Gold;
+            if(cancel.Visible)cancel.Select();
+        } else if(phase=="check"){
+            SetInGame(true);
+            title.Text="Проверка связи";
+            hint.Text=VirtualRoom?"Если Windows запрашивает права для Wintun, подтвердите запрос на обоих ПК.":"Цифры совпали. Проверяю обмен игровыми пакетами.";
+            sheetStep.Text="2 из 3   ·   Проверка";
+            sheetMain.Text="Проверяем связь…";
+            sheetNote.Text="Игра запустится автоматически. Не закрывайте лаунчер.";
+        } else if(phase=="start"){
+            title.Text="Запуск Orbitals";
+            hint.Text="Дождитесь стартового экрана на обоих ПК. Нажмите пробел и выберите локальную игру на каждом ПК.";
+            sheetStep.Text="3 из 3   ·   Старт игры";
+            sheetMain.Text="Выберите Play Local";
+            roomLog.Width=cancel.Visible?248:AreaW;
+            sheetNote.Text="После подключения выберите разных персонажей.\nУровень запускает ведущий.";
+        } else {
+            title.Text=host?"Создание комнаты":"Вход в комнату";
+            hint.Text=host?"Подготавливаю одно приглашение для двоих.":"Проверяю связь с ведущим. Новый код не нужен.";
+            sheetMain.Text=host?"Готовим приглашение…":"Ищем комнату…";
+            sheetNote.Text="Когда напарник подключится, у вас обоих появятся шесть цифр для сверки.";
+        }
+    }
+    static bool RegexDigits(string value){return Regex.IsMatch(value,@"\A[0-9]{6}\z");}
+    bool discordLive;
+    void DiscordState(string value) {
+        bool ready=value=="invite_ready";
+        discordLive=value=="active" || ready || value=="invite_error";
+        discord.Text=discordLive?"Discord подключён":value=="rejected"?"Discord отклонил статус":"Ожидание Discord";
+        roomSettings.Text=discord.Text;
+        roomSettings.AccessibleDescription=discord.AccessibleDescription;
+        if(!inviteOptIn || !CanShare)return;
+        if(ready)sheetNote.Text="Discord принял данные. Откройте личный чат → «+» → приглашение в игру. Нет пункта? Отправьте код.";
+        else if(value=="invite_error" || !discordLive){
+            RevokeInvite();
+            sheetNote.Text="Discord не подтвердил приглашение. Скопируйте код и отправьте его напарнику в личный чат.";
+        }
+    }
+    void DiscordInvitation(string code) {
+        if(!IsRoomCode(code) || working || !Enabled || deskKey!=null ||
+           !(home.Visible || library.Visible) || (codePane.Visible && roomCode.Text.Length>0))return;
+        if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+        Activate();
+        if(!preview && (pendingSource!=null || !CanService() || !Installed())) {
+            MessageBox.Show(this,"Завершите установку Orbitals и попросите новое приглашение.","Вход из Discord");
+            return;
+        }
+        // No network access or automatic install on a notification. A user must
+        // approve the prefilled form, and Python verifies the BLAKE2s checksum
+        // before any remote endpoint is contacted.
+        if(library.Visible && !preview) {
+            try {
+                if(NeedsKit()){
+                    MessageBox.Show(this,"Откройте Orbitals в библиотеке, чтобы обновить компоненты. Затем примите приглашение ещё раз.","Вход из Discord");
+                    return;
+                }
+            } catch(Exception){MessageBox.Show(this,"Откройте Orbitals в библиотеке и проверьте файлы игры.","Вход из Discord");return;}
+        }
+        Home();
+        EnterRoom(code,true);
+    }
+    void BuildRoomFooter(){
+        roomFooter=new Panel{Bounds=toolsBar.ClientRectangle,BackColor=Footer,Visible=false};
+        toolsBar.Controls.Add(roomFooter);
+        roomFooter.BringToFront();
+        roomSettings=Btn(roomFooter,"Ожидание Discord",18,10,277,43,PanelColor,DiscordOptions,"discord");
+        tips.SetToolTip(roomSettings,"Открывать WitchWare при входе из Discord");
+        TextAt(roomFooter,"Orbitals   ·   Сетевая игра",322,21,266,28,15,Muted).TextAlign=ContentAlignment.TopCenter;
+        Btn(roomFooter,"Справка  ·  F1",620,10,157,43,PanelColor,OpenGuide,"guide");
+        Btn(roomFooter,"Библиотека",784,10,144,43,Footer,Library,"back").Utility=true;
+    }
+    void RoomNavigation(bool enabled){
+        roomFooter.Visible=enabled;
+        foreach(Control item in toolsBar.Controls)if(item!=roomFooter)item.Visible=!enabled;
+    }
+    void DiscordOptions() {
+        if(preview || working || !(library.Visible || home.Visible))return;
+        try {
+            bool open=DiscordLaunch.Enabled(DiscordApplicationId,LauncherFile);
+            string msg=open?"Отключить открытие WitchWare из Discord? Уже открытый лаунчер продолжит принимать приглашения.":
+                "Разрешить Discord открывать WitchWare при принятии приглашения? Для этого лаунчер зарегистрирует в Windows команду запуска для вашей учётной записи.\n\nВойти в комнату можно только после вашего подтверждения. Без регистрации заранее откройте лаунчер.";
+            if(MessageBox.Show(this,msg,"Приглашения Discord",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            DiscordLaunch.Set(DiscordApplicationId,LauncherFile,!open);
+            MessageBox.Show(this,open?"Открытие из Discord отключено.":"Открытие из Discord включено.","Приглашения Discord");
+        } catch(Exception){MessageBox.Show(this,"Не удалось изменить команду запуска в Windows. Откройте WitchWare до принятия приглашения.","Приглашения Discord");}
+    }
+}

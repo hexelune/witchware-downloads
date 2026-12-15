@@ -101,14 +101,14 @@ internal sealed partial class OrbitalsPC {
             }
             Fill(g,Edge,0,315,AreaW,1);
         };
-        hubLaunch=Btn(playHub,"Играть локально",0,226,222,53,Ice,()=>Run("offline"),"offline");
+        hubLaunch=Btn(playHub,"На одном ПК",0,226,222,53,Ice,()=>Run("offline"),"offline");
         Btn(playHub,"Играть по сети",234,226,222,53,PanelColor,NetworkPage,"web");
         hubHistory=Btn(playHub,"История",0,175,AreaW,42,Ink,ShowAdventures,"guide");
         hubHistory.Utility=true;
         hubHistory.Font=new Font("Segoe UI Semibold",14,GraphicsUnit.Pixel);
         tips.SetToolTip(hubHistory,"История приключений, время в игре и разбор производительности");
         hubProfile=Btn(playHub,"",0,320,222,40,Ink,OpenOptions,"screen");
-        hubPad=Btn(playHub,"",234,320,222,40,Ink,delegate {OpenOptions();if(options.Visible)inputTab.Checked=true;},"offline");
+        hubPad=Btn(playHub,"",234,320,222,40,Ink,delegate {OpenOptions();if(options.Visible){padTab.Checked=true;padTab.Select();}},"offline");
         hubProfile.Utility=hubPad.Utility=true;
         hubRepeat=Btn(playHub,"",0,280,AreaW,33,Ink,RepeatMode,"join");
         hubRepeat.Utility=true;
@@ -124,7 +124,7 @@ internal sealed partial class OrbitalsPC {
         hubLevels.Font=hubRepeat.Font;
         hubLevels.Utility=true;
         tips.SetToolTip(hubRepeat,"Запустить последний режим заново. Коды и адреса не сохраняются.");
-        tips.SetToolTip(hubPad,"Подсказки кнопок и проверка геймпада по F8");
+        tips.SetToolTip(hubPad,"Мёртвые зоны, вибрация и режим Xbox. Подсказки кнопок — во вкладке «Управление».");
         AtelierInputChanged+=delegate{RefreshPortrait();UpdatePadLabel();};
     }
     Tab OptionTab(string text,int x,int width){
@@ -134,7 +134,10 @@ internal sealed partial class OrbitalsPC {
         return b;
     }
     void ShowHub(){
-        netPane.Visible=false;
+        ClearCodeForm();
+        RoomNavigation(false);
+        roomStart.Visible=netPane.Visible=false;
+        hint.Visible=true;
         playHub.Visible=true;
         hint.Parent=home;
         hint.SetBounds(0,362,AreaW,43);
@@ -166,14 +169,14 @@ internal sealed partial class OrbitalsPC {
     }
     void NetworkPage(){
         if(working || !home.Visible)return;
-        playHub.Visible=false;
-        netPane.Visible=true;
+        ClearCodeForm();
+        RoomNavigation(true);
+        playHub.Visible=netPane.Visible=hint.Visible=false;
+        roomNet.Checked=true;
         title.Text="Игра по сети";
-        hint.Parent=netPane;
-        hint.SetBounds(0,57,AreaW,56);
-        hint.BringToFront();
-        HomeHint();
-        (roomNet.Checked?roomNet:online.Checked?online:directNet.Checked?directNet:localNet).Select();
+        roomStart.Visible=true;
+        roomStart.BringToFront();
+        hostRoom.Select();
     }
     void CompatibilityLine(string raw){
         if(!working || action==null || !(action.EndsWith("host") || action.EndsWith("join")) || raw.Length>140)return;

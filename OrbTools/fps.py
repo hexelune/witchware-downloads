@@ -198,15 +198,150 @@ REPLAY = re.compile(
 PACE_FRAME = re.compile(r"frame pacing up to frame (\d+):")
 
 
-def _session(lines, times):
+class _Sound:
+    """Only numeric diagnostics from audio.c, svc_core.c and lan_link.c."""
+    event = re.compile(r"\[ *([0-9]{1,8}\.[0-9]{2})\] (audio:|ns2 audio:|LAN: world [0-9]{1,10}) (.+)")
+    mixer = re.compile(
+        r"stream ([0-9]{1,10}) fmt=[0-9]{1,3} ch=[0-9]{1,3} rate=[0-9]{1,8} "
+        r"r=[0-9]{1,10} w=[0-9]{1,10} cap=[0-9]{1,10} consumed=([0-9]{1,18}) "
+        r"underruns=([0-9]{1,12}) dropped=[0-9]{1,10} peak=[0-9]{1,9}\.[0-9]{5} gain=-?[0-9]{1,9}\.[0-9]{3}")
+    clock = re.compile(r"device played [0-9]{1,12} frames in ([0-9]{1,8}\.[0-9]{2}) s, "
+                       r"([0-9]{1,3}\.[0-9]{4}) of 48000 Hz")
+    queue = re.compile(
+        r"output queue [0-9]{1,5}\.[0-9] ms average, [0-9]{1,5}\.[0-9] ms max, "
+        r"rate min [0-9]\.[0-9]{4}, [0-9]{1,12}\.[0-9] ms of silence skipped, "
+        r"([0-9]{1,15}) underrun frames, [0-9]{1,20} producer waits")
+    lost = re.compile(r"waveOut(?: stopped consuming output|Write failed \([0-9]{1,10}\))\. "
+                      r"Reopening the default device\.")
+    opened = re.compile(r"default output reopened \(recovery [0-9]{1,10}\)")
+    failed = re.compile(r"waveOutOpen failed \([0-9]{1,10}\), keeping audio timing without output")
+    pause = re.compile(r"resume (?:frame|movie|game) after ([0-9]{1,8}) ms")
+
+    def __init__(self):
+        self.previous = None
+        self.begin = None
+        self.total = self.peak = 0
+        self.losses = self.failures = self.recoveries = self.held_ms = 0
+        self.streams = {}
+        self.short_reads = self.short_windows = 0
+        self.clock_at = self.clock_samples = self.drift = self.worst = 0
+
+    def add(self, line):
+        if len(line) > 256 or not (row := self.event.fullmatch(line.rstrip())):
+            return
+        stamp, source, msg = row.groups()
+        if source == "ns2 audio:":
+            if not (match := self.mixer.fullmatch(msg)):
+                return
+            stream, consumed, count = map(int, match.groups())
+            now = float(stamp)
+            # smx_pull increments once per incomplete read, regardless of how
+            # many frames were missing. Each stream has independent counters.
+            if stream in self.streams:
+                then, before, old = self.streams[stream]
+                if now <= then:
+                    return
+                if consumed >= before and count > old:
+                    self.short_reads += count - old
+                    if not self.short_windows:
+                        self.first_short = then, now
+                    self.last_short = then, now
+                    self.short_windows += 1
+            elif len(self.streams) >= 128:
+                return
+            self.streams[stream] = now, consumed, count
+        elif source != "audio:":
+            if match := self.pause.fullmatch(msg):
+                self.held_ms += int(match[1])
+        elif match := self.clock.fullmatch(msg):
+            now, seconds, rate = float(stamp), float(match[1]), float(match[2])
+            if now <= self.clock_at or not 0 < seconds <= now + 0.01:
+                return
+            self.clock_at = now
+            self.clock_samples += 1
+            # A diagnostic threshold only. Device cursor timing is not proof
+            # that a player heard a dropout.
+            deviation = abs(round(rate * 10000) - 10000)
+            if deviation > 100:
+                self.drift += 1
+                if deviation > self.worst:
+                    self.worst, self.worst_at = deviation, now
+        elif match := self.queue.fullmatch(msg):
+            # Cumulative 48 kHz frames. The first reading includes startup.
+            # Start a new baseline after a reset, never add totals together.
+            now, count = float(stamp), int(match[1])
+            if self.previous is not None:
+                then, old = self.previous
+                if now <= then:
+                    return
+                delta = count - old
+                # Check against time since launch, not wall time between
+                # reports: the worker can catch up after a long stall.
+                if 0 <= delta and count <= (now + 0.01) * 48000:
+                    if self.begin is None:
+                        self.begin = then
+                    self.end = now
+                    self.total += delta
+                    if delta > self.peak:
+                        self.peak, self.period = delta, (then, now)
+            self.previous = now, count
+        elif self.lost.fullmatch(msg):
+            self.losses += 1
+        elif self.failed.fullmatch(msg):
+            self.failures += 1
+        elif self.opened.fullmatch(msg):
+            self.recoveries += 1
+
+    def details(self):
+        def stamp(t):
+            minutes, seconds = divmod(int(t), 60)
+            return f"{minutes:02d}:{seconds:02d}"
+
+        def ms(frames):
+            return f"{frames / 48:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+
+        if self.begin is not None:
+            title = f"Выходной буфер за {self.begin:.2f}–{self.end:.2f} с   ·   "
+            if self.total:
+                start, end = self.period
+                yield title + f"пуст суммарно ≈ {ms(self.total)} мс"
+                yield f"Больше всего за {start:.2f}–{end:.2f} с   ·   ≈ {ms(self.peak)} мс"
+                yield "По буферу нельзя определить длительность слышимых пауз."
+            else:
+                yield title + "нехватки данных не зафиксировано."
+        if self.losses or self.failures or self.recoveries:
+            yield (f"Аудиовыход   ·   ошибок открытия {self.failures}   ·   сбоев вывода {self.losses}"
+                   f"   ·   восстановлений {self.recoveries}")
+        if self.short_windows:
+            yield (f"Нехватка звука в игре   ·   неполных чтений {self.short_reads}"
+                   f"   ·   интервалов {self.short_windows}")
+            first, last = self.first_short, self.last_short
+            label = f"{stamp(first[0])}–{stamp(first[1])}"
+            if self.short_windows > 1:
+                label += f" и {stamp(last[0])}–{stamp(last[1])}"
+            yield ("Первый и последний интервалы   " if self.short_windows > 2 else "От начала игры   ") + label
+        if self.drift:
+            peak = f"{self.worst / 100:.2f}".replace(".", ",")
+            yield f"Темп аудиовыхода   ·   отклонение свыше 1% в {self.drift} из {self.clock_samples} замеров"
+            yield f"Максимальное отклонение {peak}% к отметке {stamp(self.worst_at)}"
+        if self.short_windows or self.drift:
+            yield "Эти показатели сами по себе не подтверждают слышимые паузы."
+        if self.held_ms:
+            yield f"Паузы игры при синхронизации с напарником   ·   суммарно {self.held_ms} мс"
+
+
+def _session(lines, times, sound_details=None):
     """Сводки Vulkan относятся ко всему запуску, в том числе при --last."""
     info = dict(prewarmed=None, listed=None, created=None, minimized=False, source_size=None,
                 viewport=None, unusable=None, skipped_draws=None, log_matched=False)
     profile, flicker, reasons = [], None, None
     replay_frame = pacing_frame = 0
     first_offset = None
+    sound = _Sound() if sound_details is not None else None
     for line in lines:
-        if "PC profile " in line and not profile:
+        if sound is not None and ("] audio: " in line or "] ns2 audio: stream " in line or "] LAN: world " in line):
+            sound.add(line)
+        elif "PC profile " in line and not profile:
             profile = profile_report([line])
         elif "flicker:" in line:
             flicker = _flicker_counts(line) or flicker
@@ -258,15 +393,17 @@ def _session(lines, times):
         info["command_skips"] = bool(info["skipped_draws"] or any(reasons))
     if linked and flicker and min(flicker[:2]) > 0:
         info["half_dips"], info["local_dips"] = flicker[2:4], flicker[4:6]
+    if linked and sound is not None:
+        sound_details.extend(sound.details())
     return info, profile, _flicker_text(flicker) if linked else [], reasons
 
 
-def session_report(path, times):
+def session_report(path, times, sound_details=None):
     log = path if times is None else path.with_name("Orbitals.log")
     try:
         if times is None or abs(log.stat().st_mtime - path.stat().st_mtime) <= 15:
             with log.open(encoding="utf-8-sig", errors="replace") as stream:
-                report = _session(stream, times)
+                report = _session(stream, times, sound_details)
                 if report:
                     return report
     except FileNotFoundError:
@@ -375,7 +512,8 @@ def main():
     if args.json:
         print(json.dumps(stats))
     else:
-        info, profile, flicker, reasons = session_report(path, times)
+        sound_details = []
+        info, profile, flicker, reasons = session_report(path, times, sound_details)
         if args.launcher:
             counts, peaks = chart_series(times, stats)
             payload = dict(stats, **info, fps_series=counts, peak_ms_series=peaks)
@@ -384,6 +522,8 @@ def main():
         for msg in profile:
             print(msg)
         describe_session(info, reasons)
+        for msg in sound_details:
+            print(msg)
         if args.launcher and times is not None and path.with_name("input-polls.csv").is_file():
             sys.path.insert(0,str(Path(__file__).resolve().parent))
             try:

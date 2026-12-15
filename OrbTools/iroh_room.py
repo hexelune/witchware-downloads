@@ -34,6 +34,7 @@ _LOAD_LOCK = threading.Lock()
 _RELAYS = tuple("https://" + region + "-1.relay.n0.iroh.link./"
                 for region in ("aps1", "euc1", "use1", "usw1"))
 _ALPN = b"witchware-room/1"
+_INFO_BYTES = 10  # Three game components, ORB protocol and six-byte build ID.
 _PREFIX = "WWQ1-"
 _MAX = 4164
 _CHUNK = 1000
@@ -229,9 +230,13 @@ class _Fragments:
 class Peer:
     """Adapter for internet.Tunnel. No networking occurs until exchange()."""
 
-    def __init__(self, host, on_datagram, *, _loopback=False):
+    def __init__(self, host, on_datagram, *, _loopback=False, virtual=False):
         self.host = host
         self._loopback = _loopback
+        self._prefix = "WWL1-" if virtual else _PREFIX
+        self._protocol = b"witchware-game-lan/1" if virtual else _ALPN
+        self._fast = b"witchware-game-lan/2" if virtual else b"witchware-room/2"
+        self.peer_info = None
         self._receive = on_datagram
         self._stopped = threading.Event()
         self._opened = threading.Event()
@@ -243,7 +248,7 @@ class Peer:
         self._seq = self.incoming_overflow = self.dropped = 0
         self._error = _CLOSED
 
-    def exchange(self, console, *, hello=None):
+    def exchange(self, console, *, hello=None, info=None):
         if self._worker or self.closed:
             raise ConnectionError("Создайте новую комнату.")
         console.check()
@@ -254,7 +259,17 @@ class Peer:
         if hello is not None:
             self._validate(hello)
             self._hello = _LENGTH.pack(len(hello)) + hello
-        remote = None if self.host else _decode(console.ask("@iroh-invite").strip(), self._loopback)
+        if info is not None and (not isinstance(info, bytes) or len(info) != _INFO_BYTES
+                                 or hello is None or not 32 < len(hello) <= 128):
+            raise ValueError("Некорректная версия игры для комнаты.")
+        self._info = info
+        self._protocols = [self._fast, self._protocol] if info is not None else [self._protocol]
+        remote = None
+        if not self.host:
+            code = console.ask("@iroh-invite").strip()
+            if not code.startswith(self._prefix):
+                raise ValueError("Выберите один режим на обоих ПК и вставьте новое приглашение.")
+            remote = _decode(_PREFIX + code[len(self._prefix):], self._loopback)
         try:
             with _LOAD_LOCK:
                 self._api = _load()
@@ -307,7 +322,7 @@ class Peer:
             if {_relay_id(url) for url in mode.relay_map().urls()} != set(range(len(_RELAYS))):
                 raise ValueError
             builder.relay_mode(mode)
-        builder.alpns([_ALPN] if self.host else [])
+        builder.alpns(self._protocols if self.host else [])
         self._wake = asyncio.Event()
         ep = await asyncio.wait_for(builder.bind(), 10)
         try:
@@ -349,34 +364,64 @@ class Peer:
             port = int(addr.rsplit(":", 1)[1])
         self._error = "Узел ответил, но адрес комнаты ещё не готов. Создайте комнату заново."
         relay = None if self._loopback else await _home_relay(ep)
-        self._invite.put_nowait(_encode(node, relay, secret, port))
+        code = _encode(node, relay, secret, port)
+        self._invite.put_nowait(self._prefix + code[len(_PREFIX):])
         self._error = "Срок ожидания напарника истёк. Создайте новую комнату."
         while not self.closed:
             request = await ep.accept_next()
             if request is None:
                 break
             try:
-                return await asyncio.wait_for(self._accept(request, node, secret, self._hello), 10)
+                # The new proof now includes the greeting and version check.
+                # Preserve the 30 s slow-path allowance when they share one read.
+                return await asyncio.wait_for(self._accept(request, node, secret), 30 if self._info else 10)
             except Exception:
                 # A mistyped or unauthenticated attempt must not consume the room.
                 continue
         raise ConnectionError
 
+    def _proof(self, secret, name, identity, fast):
+        # The v2 proof covers the complete hello and the fixed-width version
+        # fields, bound to this invitation, ALPN, role and both TLS identities.
+        # Older endpoints keep their original proof and two control messages.
+        payload = self._hello + self._info if fast else self._hello
+        covered = name + identity + (payload if fast else b"")
+        return hmac.digest(secret, covered, "sha256") + payload
+
     @staticmethod
-    async def _accept(request, node, secret, greeting=b""):
+    async def _verify(rx, secret, name, identity, fast):
+        proof = await rx.read_exact(32)
+        payload = b""
+        if fast:
+            header = await rx.read_exact(2)
+            size, = _LENGTH.unpack(header)
+            if not 32 < size <= 128:
+                raise ValueError
+            payload = header + await rx.read_exact(size + _INFO_BYTES)
+        expected = hmac.digest(secret, name + identity + payload, "sha256")
+        if not hmac.compare_digest(proof, expected):
+            raise ValueError
+        return payload
+
+    def _greeting(self, payload):
+        if payload:
+            self.peer_info = payload[-_INFO_BYTES:]
+            self._commands.put_nowait(payload[2:-_INFO_BYTES])
+
+    async def _accept(self, request, node, secret):
         pending = await request.accept()
         conn = await pending.connect()
         try:
-            if conn.alpn() != _ALPN:
+            protocol = conn.alpn()
+            if protocol not in self._protocols:
                 raise ValueError
+            fast = protocol == self._fast
             stream = await conn.accept_bi()
             tx, rx = stream.send(), stream.recv()
-            # Both public identities are fresh per room and authenticated by TLS.
-            identity = _ALPN + node + conn.remote_id().to_bytes()
-            proof = await rx.read_exact(32)
-            if not hmac.compare_digest(proof, hmac.digest(secret, b"join" + identity, "sha256")):
-                raise ValueError
-            await tx.write_all(hmac.digest(secret, b"host" + identity, "sha256") + greeting)
+            identity = protocol + node + conn.remote_id().to_bytes()
+            payload = await self._verify(rx, secret, b"join", identity, fast)
+            await tx.write_all(self._proof(secret, b"host", identity, fast))
+            self._greeting(payload)
             return conn, tx, rx
         except BaseException:
             conn.close(1, b"")
@@ -386,17 +431,26 @@ class Peer:
         api = self._api
         local = [f"127.0.0.1:{port}"] if self._loopback else []
         address = api.EndpointAddr(api.EndpointId.from_bytes(node), relay, local)
-        conn = await ep.connect(address, _ALPN)
+        protocol = self._protocols[0]
         try:
-            if conn.alpn() != _ALPN or conn.remote_id().to_bytes() != node:
+            conn = await ep.connect(address, protocol)
+        except api.IrohError as exc:
+            # iroh 1.2.0 reports the old host's TLS no_application_protocol
+            # alert as CONNECT. Do not retry a timeout or a failed proof.
+            if protocol != self._fast or not exc.message().endswith(
+                    "error 120: peer doesn't support any known protocol"):
+                raise
+            protocol = self._protocol
+            conn = await ep.connect(address, protocol)
+        try:
+            if conn.alpn() != protocol or conn.remote_id().to_bytes() != node:
                 raise ValueError
+            fast = protocol == self._fast
             stream = await conn.open_bi()
             tx, rx = stream.send(), stream.recv()
-            identity = _ALPN + node + ep.id().to_bytes()
-            await tx.write_all(hmac.digest(secret, b"join" + identity, "sha256") + self._hello)
-            proof = await rx.read_exact(32)
-            if not hmac.compare_digest(proof, hmac.digest(secret, b"host" + identity, "sha256")):
-                raise ValueError
+            identity = protocol + node + ep.id().to_bytes()
+            await tx.write_all(self._proof(secret, b"join", identity, fast))
+            self._greeting(await self._verify(rx, secret, b"host", identity, fast))
             return conn, tx, rx
         except BaseException:
             conn.close(1, b"")

@@ -60,6 +60,7 @@ void backend_ini(const char* k, const char* v){
   else if(!strcmp(k,"mouse_sensitivity")) g_mouse_sensitivity=mouse_sensitivity_percent(v);
   else if(!strcmp(k,"mouse_invert")) g_mouse_invert=atoi(v)&3;
   else if(!strcmp(k,"keyboard_player")) __atomic_store_n(&g_kb_player,atoi(v)==2?2:1,__ATOMIC_RELAXED);
+  else if(!strncmp(k,"pad_",4)) win_gamepads_ini(k,v);
   else if(!strcmp(k,"vibration")) __atomic_store_n(&g_vibration,atoi(v)!=0,__ATOMIC_RELAXED);
   else if(!strcmp(k,"script")) strncpy(g_script,v,8191);
   else if(!strcmp(k,"script2")) strncpy(g_script2,v,8191);
@@ -658,7 +659,7 @@ static void video_poll_core(int refresh){
   if(!refresh) gyro_poll_devices(devices,focused && !panel_input);
   focused=focused && !panel_input;
   for(int i=0;i<WIN_GAMEPAD_SLOTS;i++){
-    if(!refresh) hid_rumble_update(i,devices[i].id,focused && !g_quit && __atomic_load_n(&g_vibration,__ATOMIC_RELAXED));
+    if(!refresh) hid_rumble_update(i,devices[i].id,focused && !g_quit && win_gamepads_rumble_enabled() && __atomic_load_n(&g_vibration,__ATOMIC_RELAXED));
     if(last_ids[i]!=devices[i].id){
       LOG("gamepad: P%d %s, id=%u VID:PID=%04x:%04x\n",i+1,devices[i].id?devices[i].name:"disconnected",
           devices[i].id,devices[i].vendor,devices[i].product);

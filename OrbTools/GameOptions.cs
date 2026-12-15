@@ -13,6 +13,8 @@ internal static class GameOptions {
         internal bool Fullscreen = true, Shadows = true, FpsCounter = true;
         internal int Resolution = 1440, Volume = 100, KeyboardPlayer = 1, Language = 10, FpsCorner;
         internal string ButtonLayout = "auto";
+        internal int LeftZone = 10, RightZone = 10, RumblePercent = 100;
+        internal bool Vibration = true, XboxOnly;
         // -1 leaves the Vulkan present mode to the selected launch profile.
         internal int VSyncMode = -1;
         internal bool VSync {
@@ -211,6 +213,11 @@ internal static class GameOptions {
         var values = new Values();
         values.Fullscreen = pc.Number("borderless", main.Number("fullscreen", 1, 0, 1), 0, 1) != 0;
         values.KeyboardPlayer = pc.Number("keyboard", main.Number("keyboard_player", 1, 1, 2), 1, 2);
+        values.LeftZone = main.Number("pad_deadzone_left", 10, 0, 30);
+        values.RightZone = main.Number("pad_deadzone_right", 10, 0, 30);
+        values.RumblePercent = main.Number("pad_rumble_percent", 100, 0, 100);
+        values.XboxOnly = main.Number("pad_xinput", 0, 0, 1) != 0;
+        values.Vibration = pc.Number("vibration", main.Number("vibration", 1, 0, 1), 0, 1) != 0;
         values.Volume = pc.Number("volume", 100, 0, 100);
         values.FpsCounter = pc.Number("fps_counter", 1, 0, 1) != 0;
         values.FpsCorner = pc.Number("fps_counter_corner", 0, 0, 3);
@@ -234,6 +241,8 @@ internal static class GameOptions {
     internal static bool Save(string game, Values values) {
         if (values == null) throw new ArgumentNullException("values");
         if (!Layouts.Contains(values.ButtonLayout) || !Resolutions.Contains(values.Resolution)
+            || values.LeftZone < 0 || values.LeftZone > 30 || values.RightZone < 0 || values.RightZone > 30
+            || values.RumblePercent < 0 || values.RumblePercent > 100
             || values.Volume < 0 || values.Volume > 100 || values.Language < 0 || values.Language > 14
             || values.KeyboardPlayer < 1 || values.KeyboardPlayer > 2 || values.FpsCorner < 0 || values.FpsCorner > 3
             || values.VSyncMode < -1 || values.VSyncMode > 1)
@@ -261,6 +270,14 @@ internal static class GameOptions {
         }
         if (old.Language != values.Language) main.Set("language", values.Language, "Display");
         if (old.ButtonLayout != values.ButtonLayout) main.Set("button_layout", values.ButtonLayout, "Controls");
+        if (old.LeftZone != values.LeftZone) main.Set("pad_deadzone_left", values.LeftZone, "Controls");
+        if (old.RightZone != values.RightZone) main.Set("pad_deadzone_right", values.RightZone, "Controls");
+        if (old.RumblePercent != values.RumblePercent) main.Set("pad_rumble_percent", values.RumblePercent, "Controls");
+        if (old.XboxOnly != values.XboxOnly) main.Set("pad_xinput", values.XboxOnly, "Controls");
+        if (old.Vibration != values.Vibration) {
+            main.Set("vibration", values.Vibration, "Controls");
+            if (pc.Get("vibration") != null) pc.Set("vibration", values.Vibration);
+        }
         if (old.Shadows != values.Shadows) main.Set("shadows", values.Shadows, "Graphics");
         if (old.FpsCounter != values.FpsCounter) pc.Set("fps_counter", values.FpsCounter);
         if (old.FpsCorner != values.FpsCorner) pc.Set("fps_counter_corner", values.FpsCorner);

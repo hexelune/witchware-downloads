@@ -369,6 +369,10 @@ static const IniOpt INI_DISPLAY[]={
   {NULL,NULL,NULL}};
 
 static const IniOpt INI_INPUT[]={
+  {"pad_deadzone_left","10","Left stick radial dead zone, percent 0..30"},
+  {"pad_deadzone_right","10","Right stick radial dead zone, percent 0..30"},
+  {"pad_rumble_percent","100","Motor strength, percent 0..100. F10 can disable vibration."},
+  {"pad_xinput","0","Use Xbox controllers only via Windows XInput. Restart required."},
   {"button_layout","auto","Orbitals prompts and lobby pads: auto, nintendo, xbox, playstation"},
   {"button_accept_bottom","0","With xbox/playstation: 1 = bottom accept, right back; jump stays on the bottom button"},
   {"mouse_right_stick","0","Mouse controls the right stick. F2 toggles mouse capture. IJKL also controls the right stick."},

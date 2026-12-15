@@ -166,7 +166,7 @@ static struct {
   u32 motors;
 } g_rumble[2];
 static struct {
-  u32 device_id, sent;
+  u32 device_id, sent, retry, reported;
   u64 refresh_at;
 } g_host_rumble[2]; /* frontend thread only */
 
@@ -213,18 +213,25 @@ void hid_rumble_update(int player, u32 device_id, int enabled){
     vibration_clear(player);
     pm_unlock(&g_rumble_lock);
     host->device_id=device_id;
-    host->sent=0;
+    host->sent=host->retry=host->reported=0;
     host->refresh_at=0;
   }
   if(!device_id) return;
   u32 motors=enabled ? __atomic_load_n(&g_rumble[player].motors,__ATOMIC_ACQUIRE) : 0;
-  if(!motors && !host->sent) return;
+  if(!motors && !host->sent && !host->retry) return;
   u64 now=plat_ns();
-  if(motors==host->sent && now<host->refresh_at) return;
+  /* Retry short transport failures without hammering the device. Stop
+     commands always take priority over a pending non-zero pulse. */
+  if(now<host->refresh_at && (host->retry ? !!motors==(host->retry==1) : motors==host->sent)) return;
   int applied=backend_rumble(player,(u16)motors,(u16)(motors>>16),motors?1000:0);
-  if(motors && !host->sent) LOGV("hid: player %d rumble %s\n",player+1,applied?"started":"unavailable");
-  host->sent=motors;
-  host->refresh_at=now+500000000ull;
+  unsigned result=applied?1u:2u;
+  if(motors && !(host->reported&result)){
+    LOG("hid: player %d rumble %s\n",player+1,applied?"accepted":"unavailable");
+    host->reported|=result;
+  }
+  if(applied){ host->sent=motors; host->retry=0; }
+  else host->retry=motors?1u:2u;
+  host->refresh_at=now+(applied?500000000ull:100000000ull);
 }
 
 void hid_rumble_stop(void){

@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / 'OrbTools'))
 from build import COMPONENTS
 
 EXPECTED = {f'OrbTools/{name}': digest for name, digest in COMPONENTS.items() if not name.endswith('.cpp')}
-EXPECTED['Liftoff-Dev/bin/runtime_win64_win32.exe'] = 'dc1c1a62e4250f8d4646bf6df51d8915d4c73cbaeaff89ee5e79252653f08399'
+EXPECTED['Liftoff-Dev/bin/runtime_win64_win32.exe'] = 'dc367101aaef943947af52ab31b3d3935771f4bc1eb10ca22630f588c3422716'
 EXPECTED['Liftoff-Dev/tools/nxshader/xlate_bin/Gommon.dll'] = '1648a882b8986d660e8e0063445c41abb0641fe57edc49143af165c3f00f2bd7'
 EXPECTED['Liftoff-Dev/tools/nxshader/xlate_bin/Humanizer.dll'] = '2769ed8265b691a5482c72506ed274dc52446fa1641997a8c12c66f5b9263d39'
 EXPECTED['Liftoff-Dev/tools/nxshader/xlate_bin/Microsoft.IO.RecyclableMemoryStream.dll'] = '631a5fc41df9498d032c0655ebd0e1209430ccffbec55667d89c2566b338ccc0'
@@ -26,13 +26,13 @@ EXPECTED['Liftoff-Dev/tools/nxshader/xlate_host/dmsh_xlate_host.dll'] = 'aa95727
 EXPECTED['OrbTools/art/orbitals-cover.png'] = '722fac14e1c2da1d3c4fec1d2063ab07ac28582642ae4bc6746b49668e6f3f28'
 EXPECTED['OrbTools/art/xbox_l.bgra'] = '4b0368d2a75fdc601bfef4ab774873091ff2c06190fa821f47768417d58d4368'
 EXPECTED['OrbTools/art/xbox_r.bgra'] = '6fb0fc30821f9190d7bb35aa3f7163b62a787fb4515b3a5d94314849e832deb3'
-KIT_SIZE = 257738989
-KIT_SHA = '0dcf8b5bc48da288672b63ffc9d4744b23f754b0107fb668d192198f721e50f8'
+KIT_SIZE = 258177481
+KIT_SHA = '1722900d9500c92139dbc87066ca6db13e3d12efc0f90215eaae79ddf2a04b87'
 
 
 def restore(executable):
     expected, name = (ROOT / 'SHA256SUMS.txt').read_text('ascii').strip().split()
-    if name != 'Witchware.exe' or executable.stat().st_size != 260857856:
+    if name != 'Witchware.exe' or executable.stat().st_size != 261780992:
         raise SystemExit('Use Witchware.exe from the release matching this checkout.')
     data = executable.read_bytes()
     if sha256(data).hexdigest() != expected:

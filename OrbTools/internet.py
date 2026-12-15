@@ -161,7 +161,12 @@ class Compatibility:
                 or not hmac.compare_digest(data, signed(data[:-_TAG]))):
             self.report("unknown")
             raise ValueError("Не удалось подтвердить данные о версии напарника. Подключитесь заново.")
-        remote = data[1:-_TAG]
+        self.compare(data[1:-_TAG])
+
+    def compare(self, remote):
+        # Caller verified either the session signature or the QUIC room proof.
+        if len(remote) != _INFO.size - 1:
+            raise ValueError("Некорректная версия игры у напарника.")
         mine, peer = self._fields(self.info), self._fields(remote)
         for field, attr in ((0, "игры"), (2, "сетевого протокола")):
             if "-" not in (mine[field], peer[field]) and mine[field] != peer[field]:
@@ -581,8 +586,9 @@ class Console:
 
 
 class Tunnel:
-    def __init__(self, host, console, config, *, compatibility=None, direct=False, room=False):
-        if room and direct:
+    def __init__(self, host, console, config, *, compatibility=None, direct=False, room=False, virtual=False):
+        self.virtual = virtual
+        if (room and direct) or (virtual and not room):
             raise ValueError("Выберите один режим подключения.")
         if room:
             from iroh_room import Peer
@@ -604,23 +610,27 @@ class Tunnel:
         self.game_end = threading.Event()
         self.monitor = self.repeat = None
         self.stop = threading.Event()
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock = None
+        self.port = None
         try:
-            self.sock.bind((self.peer, 0))
-            self.port = self.sock.getsockname()[1]
-            self.sock.connect((self.local, self.port))
-            # A socket timeout applies to both directions. Keep the 200 ms
-            # idle wait in the reader only, never on every delivery to the game.
-            self.sock.setblocking(False)
+            if not virtual:
+                self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                self.sock.bind((self.peer, 0))
+                self.port = self.sock.getsockname()[1]
+                self.sock.connect((self.local, self.port))
+                # A socket timeout applies to both directions. Keep the 200 ms
+                # idle wait in the reader only, never on every delivery to the game.
+                self.sock.setblocking(False)
             if room:
-                self.rtc = Peer(host, self.receive, _loopback=self.loopback)
+                self.rtc = Peer(host, self.receive, _loopback=self.loopback, virtual=virtual)
             elif direct and host:
                 from direct_room import PORT
                 self.rtc = Peer(True, [], self.receive, _loopback=self.loopback, bind_port=PORT)
             else:
                 self.rtc = Peer(host, config or [], self.receive, _loopback=self.loopback)
         except BaseException:
-            self.sock.close()
+            if self.sock is not None:
+                self.sock.close()
             raise
         self.pump = threading.Thread(target=self.forward,daemon=True)
 
@@ -632,7 +642,7 @@ class Tunnel:
             if reply:
                 self.rtc.send(reply)
             return
-        if not packet(data,3-self.role):
+        if self.sock is None or not packet(data,3-self.role):
             return
         # A healthy path is not a new game session. Ignore the earlier
         # --check-lan instance (different key) and stop showing a live status
@@ -739,11 +749,13 @@ class Tunnel:
         readers = [self.sock]
         while not self.stop.is_set():
             try:
-                if not select.select(readers, [], [], .2)[0]:
+                if not self.virtual and not select.select(readers, [], [], .2)[0]:
                     continue
                 # Drain a burst in order without one readiness check per packet.
                 while not self.stop.is_set():
-                    data = self.sock.recv(8192)
+                    data = self.sock.recv(.2 if self.virtual else 8192)
+                    if data is None:
+                        break
                     if not packet(data, self.role):
                         continue
                     try:
@@ -760,6 +772,11 @@ class Tunnel:
                         except (RuntimeError, OSError):
                             pass  # A missed optional retry isn't a dropped packet.
             except OSError:
+                if self.virtual:
+                    if not self.stop.is_set():
+                        self.game_end.set()
+                        print("Виртуальная LAN отключена. Создайте комнату заново.", flush=True)
+                    return
                 # Includes WouldBlock at the end of a burst and pre-game ICMP.
                 continue
 
@@ -786,6 +803,7 @@ class Tunnel:
         other = bytes([3-self.role]) + name
         self.rtc.send_control(self.value(mine))
         stage = ("подтверждение шести цифр" if name == b"identity" else
+                 "создание виртуальной LAN" if name == b"virtual-adapter" else
                  "проверка игрового канала" if name == b"udp-passed" else "синхронизация запуска")
         if not hmac.compare_digest(self.value(other), self.message(timeout, stage)):
             raise ValueError("Напарник перезапустил комнату или использует другую версию.")
@@ -795,7 +813,8 @@ class Tunnel:
         prefix = _INFO_NONCE if self.compatibility else _METER
         nonce = prefix + secrets.token_bytes(32-len(prefix))
         if self.room:
-            self.rtc.exchange(self.console, hello=VERSION + nonce)
+            self.rtc.exchange(self.console, hello=VERSION + nonce,
+                              info=self.compatibility.info if self.compatibility else None)
         elif self.direct:
             import direct_room
             direct_room.exchange(self.rtc, self.console, self.host, validate_sdp, test=self.loopback)
@@ -824,12 +843,12 @@ class Tunnel:
                 if isinstance(exc, TimeoutError) and time.monotonic() < deadline:
                     continue
                 if self.room:
-                    raise ConnectionError("Комната недоступна. Создайте новое приглашение или выберите «Интернет».") from None
+                    raise ConnectionError("Комната недоступна. Создайте новое приглашение или выберите «Другие способы» → «Два кода».") from None
                 if self.direct:
                     raise ConnectionError("Приглашение принято, но UDP не прошёл. Ведущему нужен доступный UDP 47017.") from None
                 print("@route-failed", flush=True)
                 raise ConnectionError("Обмен кодами завершён, но канал не открылся. Создайте новую комнату "
-                                      "и сразу вставьте ответ. Если повторится, выберите «Комната» на обоих ПК.") from None
+                                      "и сразу вставьте ответ. Если повторится, вернитесь к обычной комнате.") from None
         # Keep the 32-byte nonce and meter prefix for beta.4. At least
         # 128 fresh random bits remain. Only two new peers exchange info.
         if not self.room:
@@ -847,10 +866,15 @@ class Tunnel:
         remote = other[-32:]
         self.key = hashlib.sha256(VERSION + (nonce + remote if self.host else remote + nonce)).digest()
         if self.compatibility:
-            if self.room and remote.startswith(_INFO_NONCE):
-                print("Сверяю версии игры и моды…",flush=True)
-            self.compatibility.exchange(self, remote.startswith(_INFO_NONCE), self.rtc.send_control,
-                                        lambda _: self.message(30 if self.room else 10, "сверка версий игры"))
+            if self.room and self.rtc.peer_info is not None:
+                if not remote.startswith(_INFO_NONCE):
+                    raise ValueError("Неверное приветствие комнаты.")
+                self.compatibility.compare(self.rtc.peer_info)
+            else:
+                if self.room and remote.startswith(_INFO_NONCE):
+                    print("Сверяю версии игры и моды…",flush=True)
+                self.compatibility.exchange(self, remote.startswith(_INFO_NONCE), self.rtc.send_control,
+                                            lambda _: self.message(30 if self.room else 10, "сверка версий игры"))
         number = int.from_bytes(self.value(b"compare")[:4],"big") % 1000000
         print(f"@pair {number:06d}",flush=True)
         if self.host:
@@ -859,6 +883,15 @@ class Tunnel:
         else:
             print("Сверьте шесть цифр с ведущим. Он подтвердит подключение.",flush=True)
         self.barrier(b"identity",120)
+        if self.virtual:
+            import virtual_lan
+            subnet = int.from_bytes(self.value(b"virtual-lan-subnet-v1")[:2],"big") & 0x3fff
+            print("Включаю виртуальную LAN. Подтвердите запрос Windows на обоих ПК.",flush=True)
+            device = virtual_lan.Adapter("orbitals", self.role, subnet, self.console.check)
+            self.local, self.peer, self.port = device.local, device.peer, device.port
+            self.sock = device
+            self.barrier(b"virtual-adapter",100)
+            print("Виртуальная LAN готова. Проверяю игровой канал…",flush=True)
         if remote.startswith(_METER):
             self.meter = NetworkMeter(self.role, self.value(b"meter"))
             self.monitor = threading.Thread(target=self._watch, name="Orbitals network", daemon=True)
@@ -870,6 +903,10 @@ class Tunnel:
     def countdown(self):
         self.barrier(b"udp-passed",50)
         print("Проверка UDP пройдена. Подтверждаю готовность напарника…", flush=True)
+        if self.room:
+            route = {"relay": "через ретранслятор", "direct": "напрямую"}.get(self.rtc.route())
+            if route:
+                print("Соединение после проверки UDP — " + route + ".", flush=True)
         # Preserve every control message and deadline for older peers. The
         # game probes have already exited on both PCs at this point.
         for i in (3,2,1):
@@ -888,7 +925,8 @@ class Tunnel:
         if self.monitor:
             self.monitor.join(1)
         self.rtc.close()
-        self.sock.close()
+        if self.sock is not None:
+            self.sock.close()
         self._flush_drops()
         if not self.pump.ident and self.sent == self.received == 0:
             return  # Early pairing errors have no game traffic to report.
@@ -902,12 +940,13 @@ class Tunnel:
 def play(launch, args, *, local_test=False):
     ui = Console()
     room = not local_test and os.environ.get("WITCHWARE_ROOM") == "1"
+    virtual = room and os.environ.get("WITCHWARE_VLAN") == "1"
     direct = not local_test and os.environ.get("WITCHWARE_DIRECT") == "1"
     try:
         config = None if local_test else [] if direct or room else servers(ui.check)
     except Cancelled:
         return 0
-    session = Tunnel(args.role=="host",ui,config,direct=direct,room=room,
+    session = Tunnel(args.role=="host",ui,config,direct=direct,room=room,virtual=virtual,
                      compatibility=getattr(args, "compatibility", None))
 
     @contextmanager

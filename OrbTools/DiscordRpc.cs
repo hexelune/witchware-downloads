@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -15,7 +16,7 @@ internal sealed class DiscordRpc : IDisposable
 {
     const int MaxBody = 65536;
     const int Handshake = 0, Frame = 1, Close = 2, Ping = 3, Pong = 4;
-    const string JoinAction = "orbitals-open-private-code";
+    const string RoomPrefix = "WWQ1-";
 #if DISCORD_RPC_MOCK
     // The test binary can only connect to a fresh, private server in its own test.
     internal static readonly string MockName = "Orbitals-CSharp-Mock-" + Guid.NewGuid().ToString("N");
@@ -27,7 +28,7 @@ internal sealed class DiscordRpc : IDisposable
     readonly object gate = new object();
     readonly string id;
     readonly Action<string> result;
-    readonly Action join;
+    readonly Action<string> join;
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly JavaScriptSerializer json = new JavaScriptSerializer(new NoTypes()) {
         MaxJsonLength = MaxBody, RecursionLimit = 24
@@ -39,9 +40,9 @@ internal sealed class DiscordRpc : IDisposable
     bool clearRequired;
     long shutdownDeadline;
     volatile bool stopping;
-    string reported;
+    string reported, inviteStatus;
     internal volatile string LastDetails;
-    long nextJoin;
+    long nextJoin, joinEpoch;
 
     // No managed type names from an IPC peer are allowed in incoming JSON.
     sealed class NoTypes : JavaScriptTypeResolver
@@ -50,18 +51,50 @@ internal sealed class DiscordRpc : IDisposable
         public override string ResolveTypeId(Type type) { return null; }
     }
 
+    // The launcher validates the room checksum and asks for confirmation.
+    // IPC accepts only the 52-byte unpadded public-room layout, never a URL,
+    // launch argument, alternative transport or loopback test invitation.
+    static bool IsRoom(string value)
+    {
+        if (value == null || value.Length != 75 || !value.StartsWith(RoomPrefix, StringComparison.Ordinal))
+            return false;
+        string token = value.Substring(RoomPrefix.Length);
+        try
+        {
+            byte[] raw = Convert.FromBase64String(token.Replace('-', '+').Replace('_', '/') + "==");
+            return raw.Length == 52 && raw[48] < 4 &&
+                   Convert.ToBase64String(raw).TrimEnd('=').Replace('+', '-').Replace('/', '_') == token;
+        }
+        catch (FormatException) { return false; }
+    }
+
+    static string PartyId(string code)
+    {
+        // A one-way identifier, stable across status refreshes and IPC reconnects.
+        // Never put a prefix, substring or the raw capability in the party ID.
+        using (var sha = SHA256.Create())
+        {
+            byte[] hash = sha.ComputeHash(Utf8.GetBytes("WitchWare party v1/" + code));
+            return BitConverter.ToString(hash, 0, 16).Replace("-", "");
+        }
+    }
+
     sealed class Activity
     {
         internal readonly string Name, Details, State, ImageKey, ImageText, FallbackDetails;
+        internal readonly string JoinCode, Party;
         internal readonly long StartedAt;
         internal readonly bool Invite, AllowJoin, Watching;
         internal Activity(string name, string details, string state, bool invite, bool allowJoin,
-                          string imageKey, string imageText, bool watching, long startedAt, string fallbackDetails)
+                          string imageKey, string imageText, bool watching, long startedAt, string fallbackDetails,
+                          string joinCode = null)
         {
             Name = Limit(name);
             Details = Limit(details);
             State = Limit(state);
-            Invite = invite;
+            Invite = invite && IsRoom(joinCode);
+            JoinCode = Invite ? joinCode : null;
+            Party = Invite ? PartyId(JoinCode) : null;
             AllowJoin = allowJoin && !invite;
             ImageKey = Limit(imageKey);
             ImageText = ImageKey.Length > 0 ? Limit(imageText) : "";
@@ -78,12 +111,12 @@ internal sealed class DiscordRpc : IDisposable
             if (this == Menu || other == Menu) return this == other;
             return other != null && Name == other.Name && Details == other.Details &&
                 StartedAt == other.StartedAt && FallbackDetails == other.FallbackDetails &&
-                State == other.State && Invite == other.Invite && AllowJoin == other.AllowJoin &&
+                State == other.State && JoinCode == other.JoinCode && AllowJoin == other.AllowJoin &&
                 ImageKey == other.ImageKey && ImageText == other.ImageText && Watching == other.Watching;
         }
         static string Limit(string text)
         {
-            if (String.IsNullOrEmpty(text)) return "";
+            if (String.IsNullOrEmpty(text) || text.IndexOf(RoomPrefix, StringComparison.Ordinal) >= 0) return "";
             int n = 0, bytes = 0;
             while (n < text.Length)
             {
@@ -102,7 +135,7 @@ internal sealed class DiscordRpc : IDisposable
         }
     }
 
-    public DiscordRpc(string applicationId, Action<string> result, Action join)
+    public DiscordRpc(string applicationId, Action<string> result, Action<string> join)
     {
         id = (applicationId ?? "").Trim();
         this.result = result;
@@ -113,11 +146,11 @@ internal sealed class DiscordRpc : IDisposable
     // Both callbacks run on the worker. The UI can marshal them with BeginInvoke.
     public void Set(string name, string details, string state, bool invite, bool allowJoin,
                     string imageKey = null, string imageText = null, bool watching = false,
-                    long startedAt = 0, string fallbackDetails = null)
+                    long startedAt = 0, string fallbackDetails = null, string joinCode = null)
     {
         if (stopping || id.Length == 0) return;
         Queue(new Activity(name, details, state, invite, allowJoin, imageKey, imageText, watching,
-                           startedAt, fallbackDetails));
+                           startedAt, fallbackDetails, joinCode));
     }
 
     // Keep the IPC subscription alive in the menu without publishing a game.
@@ -131,6 +164,13 @@ internal sealed class DiscordRpc : IDisposable
         lock (gate)
         {
             if (stopping || update.Same(wanted)) return;
+            if (!update.AllowJoin) ++joinEpoch;
+            if (wanted != null && wanted.JoinCode != update.JoinCode)
+            {
+                inviteStatus = null;
+                // Revoke first, even if a SET_ACTIVITY is still waiting for its ACK.
+                if (wanted.Invite) clearRequired = true;
+            }
             // Reset the old type and await its ACK before switching Playing/Watching.
             if (update == Menu || (wanted != null && wanted != Menu && wanted.Watching != update.Watching))
                 clearRequired = true;
@@ -162,10 +202,35 @@ internal sealed class DiscordRpc : IDisposable
 
     void Report(string state)
     {
+        if (state != "active") lock (gate) inviteStatus = null;
         if (stopping || reported == state) return;
         if (state != "active") LastDetails = null;
         reported = state;
         try { if (result != null) result(state); } catch (Exception) { }
+    }
+
+    void ReportInvite(Activity activity, bool accepted)
+    {
+        string status = accepted ? "invite_ready" : "invite_error";
+        lock (gate)
+        {
+            if (stopping || activity == null || !activity.Invite || wanted != activity ||
+                inviteStatus == status || (accepted && clearRequired)) return;
+            inviteStatus = status;
+            // Separate from the normal RPC status. Do not clear the lobby tooltip.
+            try { if (result != null) result(status); } catch (Exception) { }
+        }
+    }
+
+    void DeliverJoin(string code, long epoch)
+    {
+        lock (gate)
+        {
+            long now = clock.ElapsedMilliseconds;
+            if (stopping || !wanted.AllowJoin || epoch != joinEpoch || now < nextJoin || join == null) return;
+            nextJoin = now + 5000;
+        }
+        try { join(code); } catch (Exception) { }
     }
 
     void Run()
@@ -303,7 +368,7 @@ internal sealed class DiscordRpc : IDisposable
         return obj != null && obj.TryGetValue(key, out item) ? item : null;
     }
 
-    string Publish(SafeFileHandle pipe, Activity current, bool named, bool invitation, bool assets)
+    string Publish(SafeFileHandle pipe, Activity current, bool named, bool invitation, bool assets, bool extended)
     {
         Fields args = new Fields { { "pid", pid } };
         if (current == Menu) args.Add("activity", null);
@@ -322,9 +387,16 @@ internal sealed class DiscordRpc : IDisposable
             }
             if (invitation)
             {
-                // Display-only UUID. The public verb opens the launcher's code entry form.
-                activity.Add("party", new { id = Guid.NewGuid().ToString("N"), size = new int[] { 1, 2 } });
-                activity.Add("secrets", new { join = JoinAction });
+                var party = new Fields { { "id", current.Party }, { "size", new int[] { 1, 2 } } };
+                if (extended)
+                {
+                    // Social SDK hints. Legacy desktop RPC may reject them.
+                    party.Add("privacy", 1); // Public, only for this opted-in room
+                    activity.Add("supported_platforms", 1); // Desktop
+                }
+                activity.Add("party", party);
+                activity.Add("secrets", new { join = current.JoinCode });
+                activity.Add("instance", true);
             }
             args.Add("activity", activity);
         }
@@ -338,12 +410,13 @@ internal sealed class DiscordRpc : IDisposable
         Reader reader = new Reader();
         Send(pipe, Handshake, new { v = 1, client_id = id });
         bool ready = false, named = true, subscribed = false, attempted = false;
-        bool invitation = false, invitesSupported = true, published = false, assets = true;
-        string pending = null, subscription = null;
+        bool invitation = false, invitesSupported = true, published = false, assets = true, extended = true;
+        string pending = null, subscription = null, earlyJoin = null;
+        long earlyEpoch = 0;
         // A client rejecting Watching should still get all supported game fields.
         bool watchAssets = true, watchName = true;
         Activity sent = null, suppressedWatch = null;
-        long deadline = clock.ElapsedMilliseconds + TimeoutMs, nextUpdate = 0;
+        long deadline = clock.ElapsedMilliseconds + TimeoutMs, nextUpdate = 0, subscribeUntil = 0;
         int burst = 0;
         for (;;)
         {
@@ -366,18 +439,39 @@ internal sealed class DiscordRpc : IDisposable
                 string cmd = Get(message, "cmd") as string, nonce = Get(message, "nonce") as string;
                 object kind = Get(message, "evt");
                 string evt = kind as string;
+                // A late response cannot confirm or disable a superseding room.
+                if (pending != null && pending == nonce && sent != Menu)
+                {
+                    lock (gate) if (clearRequired) pending = null;
+                }
                 if (evt == "ERROR")
                 {
-                    if (subscription != null && nonce == subscription) subscription = null;
+                    if (subscription != null && nonce == subscription)
+                    {
+                        subscription = null;
+                        earlyJoin = null;
+                        invitesSupported = false;
+                    }
                     else if (pending != null && nonce == pending)
                     {
                         if (sent == Menu) throw new Rejected();
-                        // Retry without a custom name first, preserving artwork and invitation.
-                        if (sent.Watching && watchName && sent.Name.Length != 0) watchName = false;
+                        // Older RPC clients should get the standard invitation
+                        // before removing names or artwork, with the same party ID.
+                        if (invitation && extended)
+                        {
+                            extended = false;
+                            nextUpdate = 0;
+                        }
+                        else if (sent.Watching && watchName && sent.Name.Length != 0) watchName = false;
                         else if (!sent.Watching && named && sent.Name.Length != 0) named = false;
                         else if (sent.Watching && watchAssets && sent.ImageKey.Length != 0) watchAssets = false;
                         else if (!sent.Watching && assets && sent.ImageKey.Length != 0) assets = false;
-                        else if (invitation) invitesSupported = false;
+                        else if (invitation)
+                        {
+                            invitesSupported = false;
+                            lock (gate) clearRequired = true;
+                            ReportInvite(sent, false);
+                        }
                         else if (sent.Watching)
                         {
                             // Never retry library presence as a Playing activity.
@@ -393,18 +487,29 @@ internal sealed class DiscordRpc : IDisposable
                 else if (cmd == "DISPATCH" && evt == "READY") ready = true;
                 else if (subscription != null && cmd == "SUBSCRIBE" && nonce == subscription && kind == null)
                 {
-                    subscribed = true;
+                    object acknowledged = Get(Get(message, "data") as Fields, "evt");
+                    subscribed = acknowledged == null || (acknowledged as string) == "ACTIVITY_JOIN";
+                    if (!subscribed) invitesSupported = false;
                     subscription = null;
+                    if (subscribed && earlyJoin != null) DeliverJoin(earlyJoin, earlyEpoch);
+                    earlyJoin = null;
                 }
-                else if (subscribed && cmd == "DISPATCH" && evt == "ACTIVITY_JOIN" &&
-                         (Get(Get(message, "data") as Fields, "secret") as string) == JoinAction)
+                else if (ready && (subscribed || subscription != null) &&
+                         cmd == "DISPATCH" && evt == "ACTIVITY_JOIN")
                 {
-                    bool allow;
-                    lock (gate) allow = wanted.AllowJoin;
-                    if (allow && join != null && !stopping && clock.ElapsedMilliseconds >= nextJoin)
+                    string code = Get(Get(message, "data") as Fields, "secret") as string;
+                    if (IsRoom(code))
                     {
-                        nextJoin = clock.ElapsedMilliseconds + 5000;
-                        try { join(); } catch (Exception) { }
+                        long epoch;
+                        lock (gate) epoch = wanted.AllowJoin ? joinEpoch : -1;
+                        if (subscribed) DeliverJoin(code, epoch);
+                        else if (earlyJoin == null && epoch >= 0)
+                        {
+                            // Cold-start dispatch can precede the subscription ACK.
+                            // Keep at most one for this IPC session and UI state.
+                            earlyJoin = code;
+                            earlyEpoch = epoch;
+                        }
                     }
                 }
                 else if (pending != null && cmd == "SET_ACTIVITY" && nonce == pending && kind == null)
@@ -413,17 +518,35 @@ internal sealed class DiscordRpc : IDisposable
                     // Some clients accept SET_ACTIVITY, but replace a requested
                     // name with the application name. Retry once with the phrase
                     // in details. Never echo untrusted client text into a card.
-                    string actualName = Get(Get(message, "data") as Fields, "name") as string;
+                    Fields response = Get(message, "data") as Fields;
+                    string actualName = Get(response, "name") as string;
                     bool requested = sent.Watching ? watchName : named;
-                    if (sent != Menu && requested && sent.FallbackDetails.Length != 0 &&
+                    bool reportInvitation = false;
+                    // Some clients omit the secrets in the ACK. Never require
+                    // them echoed, but do not accept a mismatched party or secret.
+                    string echo = Get(Get(response, "secrets") as Fields, "join") as string;
+                    if (invitation && response != null &&
+                        ((response.ContainsKey("party") && (Get(Get(response, "party") as Fields, "id") as string) != sent.Party)
+                         || (echo != null && echo != sent.JoinCode)))
+                    {
+                        invitesSupported = false;
+                        lock (gate) clearRequired = true;
+                        ReportInvite(sent, false);
+                    }
+                    else if (sent != Menu && requested && sent.FallbackDetails.Length != 0 &&
                         !String.IsNullOrEmpty(actualName) && actualName != sent.Name)
                     {
                         if (sent.Watching) watchName = false;
                         else named = false;
                         sent = null;
                     }
-                    else LastDetails = sent == Menu ? null : sent.DisplayDetails(requested);
+                    else
+                    {
+                        LastDetails = sent == Menu ? null : sent.DisplayDetails(requested);
+                        reportInvitation = invitation || !invitesSupported;
+                    }
                     Report("active");
+                    if (reportInvitation) ReportInvite(sent, invitation);
                 }
             }
             else if (received && op != Pong) throw new InvalidDataException();
@@ -438,20 +561,36 @@ internal sealed class DiscordRpc : IDisposable
             // A clear supersedes an unacknowledged game update. Its new nonce
             // makes late replies to the superseded command harmless.
             bool clearing = current == Menu && sent != Menu;
-            if ((!ready || (pending != null && !clearing)) && now >= deadline) throw new TimeoutException();
+            if ((!ready || (pending != null && !clearing)) && now >= deadline)
+            {
+                if (invitation && pending != null) ReportInvite(sent, false);
+                throw new TimeoutException();
+            }
+            if (subscription != null && now >= subscribeUntil)
+            {
+                subscription = null;
+                earlyJoin = null;
+                invitesSupported = false;
+            }
             if (ready && !attempted && (join != null || current.Invite) && !stopping)
             {
                 attempted = true;
                 subscription = Guid.NewGuid().ToString("N");
+                subscribeUntil = now + TimeoutMs;
                 Send(pipe, Frame, new { cmd = "SUBSCRIBE", evt = "ACTIVITY_JOIN",
                                         args = new Fields(), nonce = subscription });
             }
             bool invite = current.Invite && subscribed && invitesSupported;
-            if (ready && (clearing || (!stopping && pending == null &&
+            if (ready && (clearing || (!stopping && pending == null && (!current.Invite || subscription == null) &&
                 (current != sent || invite != invitation) && now >= nextUpdate)))
             {
-                pending = Publish(pipe, current, current.Watching ? watchName : named, invite,
-                                  current.Watching ? watchAssets : assets);
+                lock (gate)
+                {
+                    // An opt-out between polling the pipe and sending must win.
+                    if (current != Menu && (stopping || wanted != current || clearRequired)) continue;
+                    pending = Publish(pipe, current, current.Watching ? watchName : named, invite,
+                                      current.Watching ? watchAssets : assets, extended);
+                }
                 bool leavingGame = clearing && sent != null && !sent.Watching;
                 sent = current;
                 published = true;

@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <xinput.h>
 #include <stdbool.h>
+#include <math.h>
+#include <stdlib.h>
 
 typedef struct SDL_Gamepad SDL_Gamepad;
 static struct {
@@ -97,6 +99,23 @@ static bool load_sdl(void){
   return true;
 }
 
+/* ini_load and all controller polling run on the frontend thread. */
+static unsigned stick_zone[2]={10,10}, motor_percent=100, xbox_only;
+static unsigned pad_setting(const char* s,unsigned limit,unsigned def){
+  char* end;
+  long n=strtol(s,&end,10);
+  if(s==end || n<0 || n>(long)limit) return def;
+  while(*end==' ' || *end=='\t') end++;
+  return *end && *end!=';' && *end!='#' ? def : (unsigned)n;
+}
+void win_gamepads_ini(const char* key,const char* value){
+  if(!strcmp(key,"pad_deadzone_left")) stick_zone[0]=pad_setting(value,30,10);
+  else if(!strcmp(key,"pad_deadzone_right")) stick_zone[1]=pad_setting(value,30,10);
+  else if(!strcmp(key,"pad_rumble_percent")) motor_percent=pad_setting(value,100,100);
+  else if(!strcmp(key,"pad_xinput")) xbox_only=pad_setting(value,1,0);
+}
+int win_gamepads_rumble_enabled(void){ return motor_percent!=0; }
+
 void win_gamepads_init(void){
   const wchar_t* libraries[]={L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll"};
   for(unsigned i=0;i<sizeof libraries/sizeof libraries[0] && !xinput_get;i++){
@@ -107,15 +126,33 @@ void win_gamepads_init(void){
     }
   }
   const char* backend=getenv("SWR_GAMEPAD_BACKEND");
-  if(!backend || strcmp(backend,"xinput")) sdl_active=load_sdl();
+  /* Never send a second motor command to a guessed XInput slot. In Xbox
+     mode both input and output use the same physical device index. */
+  int use_xbox=backend ? !strcmp(backend,"xinput") : xbox_only;
+  if(!use_xbox || !xinput_get || !xinput_set) sdl_active=load_sdl();
+  LOG("gamepad: radial zones %u/%u percent, rumble %u percent\n",stick_zone[0],stick_zone[1],motor_percent);
 }
 
 const char* win_gamepads_backend(void){
   return sdl_active ? "SDL3" : xinput_get ? "XInput" : "unavailable";
 }
 
-static i32 deadzone(i32 value){ return value>-7000 && value<7000 ? 0 : value; }
-static i32 sdl_vertical(i16 value){ return deadzone(value==INT16_MIN ? INT16_MAX : -value); }
+static i32 sdl_vertical(i16 value){ return value==INT16_MIN ? INT16_MAX : -value; }
+
+/* Remove only the centre, preserving angle. Blend back to the original
+   curve at the digital direction threshold, keeping full travel and all
+   existing stick-as-button thresholds. No smoothing across frames. */
+static void stick_filter(i32* x,i32* y,unsigned zone){
+  if(!zone) return;
+  const float edge=16000.f, cut=32767.f*(float)zone/100.f;
+  const float a=(float)*x, b=(float)*y, r2=a*a+b*b;
+  if(r2>=edge*edge) return;
+  if(r2<=cut*cut){ *x=*y=0; return; }
+  const float r=sqrtf(r2);
+  const float gain=(r-cut)*edge/((edge-cut)*r);
+  *x=(i32)lroundf(a*gain);
+  *y=(i32)lroundf(b*gain);
+}
 
 static void sdl_scan(void){
   for(int i=0;i<WIN_GAMEPAD_SLOTS;i++){
@@ -274,9 +311,9 @@ static void sdl_pad(int i, WinGamepad* out, int rescan){
     for(int b=0;b<21;b++) if(sdl.GetGamepadButton(pad,b)) out->sdl_buttons|=1u<<b;
     out->has_gyro=motion[i].sensors;
   }
-  out->pad.lx=deadzone(sdl.GetGamepadAxis(pad,0));
+  out->pad.lx=sdl.GetGamepadAxis(pad,0);
   out->pad.ly=sdl_vertical(sdl.GetGamepadAxis(pad,1));
-  out->pad.rx=deadzone(sdl.GetGamepadAxis(pad,2));
+  out->pad.rx=sdl.GetGamepadAxis(pad,2);
   out->pad.ry=sdl_vertical(sdl.GetGamepadAxis(pad,3));
   out->zl=(u16)sdl.GetGamepadAxis(pad,4);
   out->zr=(u16)sdl.GetGamepadAxis(pad,5);
@@ -294,8 +331,8 @@ static void xinput_map(WinGamepad* out,u32 id,const XINPUT_GAMEPAD* pad){
     out->id=id;
     out->kind=WIN_PAD_XBOX;
     snprintf(out->name,sizeof out->name,"XInput %u",id-1);
-    out->pad.lx=deadzone(pad->sThumbLX); out->pad.ly=deadzone(pad->sThumbLY);
-    out->pad.rx=deadzone(pad->sThumbRX); out->pad.ry=deadzone(pad->sThumbRY);
+    out->pad.lx=pad->sThumbLX; out->pad.ly=pad->sThumbLY;
+    out->pad.rx=pad->sThumbRX; out->pad.ry=pad->sThumbRY;
     out->zl=(u16)(pad->bLeftTrigger*32767u/255u); out->zr=(u16)(pad->bRightTrigger*32767u/255u);
 }
 
@@ -401,6 +438,10 @@ int win_gamepads_motion(int slot, PadMotion* out, int max){
 
 static void apply_triggers(WinGamepad pads[WIN_GAMEPAD_SLOTS]){
   for(int i=0;i<WIN_GAMEPAD_SLOTS;i++){
+    if(!pads[i].id) continue;
+    PadState* p=&pads[i].pad;
+    stick_filter(&p->lx,&p->ly,stick_zone[0]);
+    stick_filter(&p->rx,&p->ry,stick_zone[1]);
     if(pads[i].zl>7710) pads[i].pad.buttons|=1ull<<8;
     if(pads[i].zr>7710) pads[i].pad.buttons|=1ull<<9;
   }
@@ -437,6 +478,10 @@ void win_gamepads_poll(WinGamepad pads[WIN_GAMEPAD_SLOTS]){
 }
 
 int win_gamepads_rumble(int player, u16 low, u16 high, u32 duration_ms){
+  if((unsigned)player>=WIN_GAMEPAD_SLOTS) return 0;
+  low=(u16)((low*motor_percent+50u)/100u);
+  high=(u16)((high*motor_percent+50u)/100u);
+  if(!(low|high)) duration_ms=0;
   if(sdl_active){
     SDL_Gamepad* pad=sdl_slots[player].handle;
     return pad && sdl.RumbleGamepad && sdl.RumbleGamepad(pad,low,high,duration_ms);

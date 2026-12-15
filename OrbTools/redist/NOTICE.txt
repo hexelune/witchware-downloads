@@ -86,3 +86,7 @@ libzlib 1.3.2 (Zlib) https://github.com/madler/zlib
 iroh 1.2.0 for Windows x64, n0 contributors, MIT OR Apache-2.0
 https://pypi.org/project/iroh/1.2.0/ · https://github.com/n0-computer/iroh-ffi
 The original wheel includes both licenses. Used only in optional one-invite rooms.
+
+Wintun 0.14.1 (Windows amd64) by WireGuard LLC, https://www.wintun.net/
+Unmodified prebuilt wintun.dll used via the Wintun API in the optional game LAN.
+See LICENSE-wintun.txt for the license of this binary.

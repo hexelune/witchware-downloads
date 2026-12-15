@@ -24,11 +24,13 @@ SOURCES = ("maintenance.py", "Service.cs", "level.py", "six_levels.py", "build.p
            "PadDrawing.cs", "pad_art.py", "art/xbox_l.bgra", "art/xbox_r.bgra",
            "kit-files.txt", "app.manifest", "test_pair.py", "check.py", "presence.py", "chapters.py", "game_status.py", "game_health.py", "effects.py",
            "incident_scan.py", "incident_network.py", "incident_store.py", "incident_watch.py",
+           "DiscordLaunch.cs", "RoomGuide.cs", "virtual_lan.py", "VirtualLanHost.cs", "VirtualLanPackets.cs", "VirtualLanAdapter.cs", "redist/LICENSE-wintun.txt",
            "internet.py", "rtc.py", "ice_select.py", "sdp_code.py", "direct_room.py", "iroh_room.py", "rtc/LICENSE", "rtc/share/licenses/libjuice.txt",
            "rtc/share/licenses/libsrtp.txt", "rtc/share/licenses/OpenSSL.txt",
            "rtc/share/licenses/usrsctp.txt", "redist/COPYING-ooz.txt","redist/NOTICE.txt")
 
 COMPONENTS = {
+    "redist/wintun.dll": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce",
     "redist/iroh-1.2.0-py3-none-win_amd64.whl": "1eedafeb906f57d4252b69379673b039894e28a35bbb9b54ddfdcae83411cfa5",
     "redist/binutils_impl_win-64-2.46.1-default_ha84baeb_103.conda": "4f165824588d2600d202efc14727a5360f75508134a58b12943104f4731c696f",
     "redist/binutils_win-64-2.46.1-default_hd1c8def_103.conda": "85a13f3a1d16b771cdf39715470789eb43981f2900ea5b4bbb0ef90b5301f2e3",
@@ -151,7 +153,7 @@ def main():
         if git("rev-parse", "HEAD") != REV or changed - {"runtime/plat.c","runtime/mem.c",
                 "runtime/main.c", "runtime/lan_link.h", "runtime/lan_link.c", "runtime/nvn/vk/vk_ctl.c",
                 "runtime/nvn/vk/vk_page_cooling.h", "tests/test_page_cooling.c",
-                "runtime/svc_hid.c", "runtime/settings_win32.inc", "runtime/settings_choices.h",
+                "runtime/audio.c", "runtime/audio.h", "runtime/audio_queue.h", "runtime/svc_core.c", "runtime/svc_hid.c", "runtime/settings_win32.inc", "runtime/settings_choices.h",
                 "tools/native_lan/launch.py", "tools/native_lan/orbitals_lobby.py", "tests/native_lan/harness.c", "tests/native_lan/test_lobby.py",
                 "tool/get_deps.py", "tools/bootstrap-python.ps1", "tools/nxshader/nxs_kraken.py",
                 "tools/release/setup-windows.ps1", "tools/linux-cross/fetch_zig.py", "tools/nxshader/nxs_prepare.py",
@@ -210,6 +212,7 @@ def main():
                                                    b"range_revision:", b"SWR_ROMFS_READAHEAD",
                                                    b"NXRT_VK_BIND_PAGES", b"NXRT_VK_STAGING_CACHED",
                                                    b"dynamic buffer image:", b"SWR_INPUT_POLL_HZ",
+                                                   b"pad_deadzone_left", b"pad_deadzone_right", b"pad_rumble_percent", b"pad_xinput",
                                                    b"replay_plan", b"NXRT_VK_DRAW_CACHE",
                                                    b"acquire_pace", b"NXRT_VK_TEX_DIRECT", b"NXRT_VK_MIP_REUSE",
                                                    b"NXRT_VK_SEQUENCE", b"NXRT_VK_TARGET_WAKE",
@@ -229,7 +232,7 @@ def main():
                 z.write(TOOLS / name, "OrbTools/" + name)
             # Keep the byte-identical compiler block reusable by beta.16.
             # The optional room runtime ships separately inside the same verified kit.
-            room = {k:v for k,v in COMPONENTS.items() if k.endswith(".whl")}
+            room = {k:v for k,v in COMPONENTS.items() if k.endswith(".whl") or k=="redist/wintun.dll"}
             write_components(z, TOOLS, room)
             start, length = write_components(z, TOOLS, {k:v for k,v in COMPONENTS.items() if k not in room})
         finish_kit(archive, start, length)
@@ -240,6 +243,8 @@ def main():
         command = [compiler, "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
                         "/codepage:65001", "/out:" + str(output), "/win32icon:" + str(ico),
                         "/win32manifest:" + str(TOOLS / "app.manifest"),
+                        "/resource:" + str(TOOLS / "redist/wintun.dll") + ",WitchWare.Wintun.dll",
+                        str(TOOLS / "DiscordLaunch.cs"),str(TOOLS / "RoomGuide.cs"),str(TOOLS / "VirtualLanHost.cs"), str(TOOLS / "VirtualLanAdapter.cs"), str(TOOLS / "VirtualLanPackets.cs"),
                         "/resource:" + str(archive) + ",Kit.zip", "/reference:System.IO.Compression.dll", "/reference:System.Security.dll",
                         "/reference:System.Windows.Forms.dll", "/reference:System.Web.Extensions.dll", "/reference:System.Drawing.dll",
                         "/resource:" + str(TOOLS / "art/discord/witchware.png") + ",Witchware.png",

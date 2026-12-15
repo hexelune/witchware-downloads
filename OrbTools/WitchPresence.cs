@@ -4,7 +4,7 @@ using System.Globalization;
 
 internal sealed partial class OrbitalsPC {
     // All values are derived from the embedded catalog and numeric counters.
-    // No command, log message, address, invite or filename is copied into Discord.
+    // Public fields never carry codes. An opt-in invite is sent only in the RPC join secret.
     string deskKey, deskMetric, timedActivity;
     long savedFiles, saveTotal, activityStarted;
     bool lobbyReady, countsChanged;
@@ -94,7 +94,7 @@ internal sealed partial class OrbitalsPC {
         countsChanged=false;
         bool inLobby=key=="host_wait" || key=="web_invite" || key=="join_wait" || key=="connected";
         bool playing=fields[4]=="0" || (inLobby && trackedGame!=null && !trackedGame.HasExited);
-        bool invite=key=="web_invite" && !lobbyReady;
+        bool invite=key=="web_invite" && inviteOptIn && CanShare && !VirtualRoom && !lobbyReady && IsRoomCode(shareCode);
         string timeKey=playing?"playing":key=="web_invite"?"host_wait":key;
         if(timedActivity!=timeKey) {
             timedActivity=timeKey;
@@ -109,10 +109,11 @@ internal sealed partial class OrbitalsPC {
                     "Подготовка шейдеров "+setupProgress.OverallLabel;
             string state=CardState(key,fields[2]);
             string fallback=playing?"Orbitals · "+details:"Смотрит "+fields[3];
-            presence.Set(playing?"Orbitals":fields[3], details, state, invite,
+            if(invite){details="Orbitals · Ждёт напарника";fallback=details;}
+            presence.Set(invite?"Комната Orbitals":playing?"Orbitals":fields[3], details, state, invite,
                          !working && deskKey==null && !playing && (home.Visible || library.Visible),
                          playing?orbitalsTile.AssetKey:"witchware",playing?orbitalsTile.Caption:Brand,
-                         !playing,activityStarted,fallback);
+                         !playing && !invite,activityStarted,fallback,invite?shareCode:null);
         }
         footer.Text=key.Contains(":")?fields[5]+"\n"+fields[6]:GameCredits;
         footer.ForeColor=key.Contains(":")?Lilac:Muted;

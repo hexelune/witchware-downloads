@@ -50,6 +50,19 @@ void swr_audio_volume_set(int percent){
 static PMutex host_lock,queue_lock; static int host_ready;
 static u64 host_retry_at;
 static unsigned host_recoveries;
+static unsigned host_failures, host_writes;
+/* A transient device loss used to force at least one full second of
+   silence. Try a short recovery first. Ramp up for missing devices and
+   repeated open/write failures. The output worker owns these counters. */
+static void host_retry_later(void){
+  static const unsigned delays_ms[]={125,250,500,1000,2000,5000};
+  host_retry_at=plat_ns()+(u64)delays_ms[host_failures]*1000000ull;
+  if(host_failures+1<sizeof delays_ms/sizeof delays_ms[0]) host_failures++;
+  host_writes=0;
+}
+static void host_output_ok(void){
+  if(host_failures && ++host_writes>=200) host_failures=0;
+}
 static SwrAudioQueue output_queue;
 static int host_stop,worker_running;
 int g_opt_audio_slowdown=1;
@@ -119,7 +132,7 @@ static void host_lost(const char* reason){
   WARN("audio: %s. Reopening the default device.\n",reason);
   device_close();
   host_ready=0;
-  host_retry_at=plat_ns()+1000000000ull;
+  host_retry_later();
 }
 static void host_write(const float* samples,unsigned frames){
   if(!frames || frames>SWR_AUDIO_FRAMES) return;
@@ -127,7 +140,7 @@ static void host_write(const float* samples,unsigned frames){
   u64 now=plat_ns();
   if(!host_ready && now>=host_retry_at && !audio_stopping()){
     host_ready=host_open();
-    host_retry_at=now+5000000000ull;
+    if(!host_ready) host_retry_later();
     if(host_ready) LOG("audio: default output reopened (recovery %u)\n",++host_recoveries);
   }
   if(!host_ready || audio_stopping()){ pm_unlock(&host_lock); return; }
@@ -162,7 +175,7 @@ static void host_write(const float* samples,unsigned frames){
 #if defined(_WIN32)
   h->dwBufferLength=frames*4;
   MMRESULT r=waveOutWrite(device,h,sizeof *h);
-  if(!r) host_next=(k+1)%HOST_N;
+  if(!r){ host_next=(k+1)%HOST_N; host_output_ok(); }
   else{
     char reason[64];
     snprintf(reason,sizeof reason,"waveOutWrite failed (%u)",(unsigned)r);
@@ -170,6 +183,7 @@ static void host_write(const float* samples,unsigned frames){
   }
 #else
   if(sdl.queue(device,dst,frames*4)!=0) host_lost(sdl.error());
+  else host_output_ok();
 #endif
   pm_unlock(&host_lock);
 }
@@ -232,7 +246,7 @@ void swr_audio_init(void){
   }
   pm_init(&host_lock); pm_init(&queue_lock);
   host_ready=host_open();
-  host_retry_at=plat_ns()+5000000000ull;
+  if(!host_ready) host_retry_later();
   if(swr_aq_init(&output_queue,48000)){
     __atomic_store_n(&worker_running,1,__ATOMIC_RELEASE);
     if(plat_thread(audio_output_worker,NULL,256*1024)){
@@ -254,6 +268,9 @@ void swr_audio_set_low_latency(int on){
 #endif
 }
 void swr_audio_submit_at(const float* samples,unsigned frames,u64 sample_end){
+  swr_audio_submit_smx(samples,frames,sample_end,frames);
+}
+void swr_audio_submit_smx(const float* samples,unsigned frames,u64 sample_end,unsigned valid){
   if(!frames || frames>SWR_AUDIO_FRAMES || audio_stopping()) return;
 #if defined(SWR_RECORD_AUDIO)
   /* the recording keeps the original samples on the game/video timeline. only what you hear live gets stretched,
@@ -265,6 +282,11 @@ void swr_audio_submit_at(const float* samples,unsigned frames,u64 sample_end){
   while(done<frames && !audio_stopping()){
     pm_lock(&queue_lock);
     if(audio_stopping()){ pm_unlock(&queue_lock); break; }
+    if(!done && valid<frames){
+      unsigned live=swr_aq_live_frames(&output_queue,frames,valid,g_opt_audio_slowdown);
+      output_queue.skipped+=frames-live;
+      frames=live;
+    }
     unsigned accepted=swr_aq_push(&output_queue,samples+done*2,frames-done); pm_unlock(&queue_lock);
     done+=accepted; if(done<frames) plat_sleep_ns(1000000);
   }

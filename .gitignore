@@ -19,6 +19,7 @@
 *.nupkg
 *.whl
 OrbTools/redist/iroh-*/
+OrbTools/redist/wintun.dll
 *.conda
 *.pdb
 *.py[cod]
