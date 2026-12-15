@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -21,9 +22,12 @@ internal sealed class DiscordRpc : IDisposable
 #if DISCORD_RPC_MOCK
     // The test binary can only connect to a fresh, private server in its own test.
     internal static readonly string MockName = "Orbitals-CSharp-Mock-" + Guid.NewGuid().ToString("N");
+    internal bool MockSignedServer = true;
+    internal int ClaimMs = 5000;
     const int PollMs = 5, UpdateMs = 15, RetryMs = 80, RejectMs = 120, TimeoutMs = 1000;
     const int SubscribeRetryMs = 100;
 #else
+    const int ClaimMs = 5000;
     const int PollMs = 200, UpdateMs = 3000, RetryMs = 8000, RejectMs = 60000, TimeoutMs = 12000;
     const int SubscribeRetryMs = 2000;
 #endif
@@ -46,6 +50,8 @@ internal sealed class DiscordRpc : IDisposable
     string reported, inviteStatus;
     internal volatile string LastDetails;
     long nextJoin, joinEpoch;
+    string pendingJoin;
+    long claimUntil;
 
     // Publishing a card and receiving invitations are independent RPC operations.
     // Do not infer either of these from an "active" activity acknowledgement.
@@ -66,7 +72,7 @@ internal sealed class DiscordRpc : IDisposable
         public override string ResolveTypeId(Type type) { return null; }
     }
 
-    // The launcher validates the room checksum and asks for confirmation.
+    // The room bridge still verifies BLAKE2s before any connection attempt.
     // IPC accepts only the 52-byte unpadded public-room layout, never a URL,
     // launch argument, alternative transport or loopback test invitation.
     static bool IsRoom(string value)
@@ -179,7 +185,7 @@ internal sealed class DiscordRpc : IDisposable
         lock (gate)
         {
             if (stopping || update.Same(wanted)) return;
-            if (!update.AllowJoin) ++joinEpoch;
+            if (!update.AllowJoin || update == Menu) { ++joinEpoch; pendingJoin = null; }
             if (wanted != null && wanted.JoinCode != update.JoinCode)
             {
                 inviteStatus = null;
@@ -205,6 +211,7 @@ internal sealed class DiscordRpc : IDisposable
         {
             if (stopping) return;
             shutdownDeadline = clock.ElapsedMilliseconds + 290;
+            pendingJoin = null;
             wanted = Menu;
             clearRequired = true;
             stopping = true;
@@ -237,15 +244,38 @@ internal sealed class DiscordRpc : IDisposable
         }
     }
 
-    void DeliverJoin(string code, long epoch)
+    // The UI can consume only the object from this specific dispatch. A pasted
+    // string, a launch argument or a previous callback with identical text
+    // cannot spend the one-shot permission. The UI also checks its live state.
+    internal bool TryClaimJoin(string code)
+    {
+        lock (gate)
+        {
+            if (code == null || !Object.ReferenceEquals(code, pendingJoin)) return false;
+            pendingJoin = null;
+            return subscribed && !stopping && wanted.AllowJoin && clock.ElapsedMilliseconds < claimUntil;
+        }
+    }
+
+    void DeliverJoin(SafeFileHandle pipe, string code, long epoch, long receivedAt)
     {
         lock (gate)
         {
             long now = clock.ElapsedMilliseconds;
-            if (stopping || !wanted.AllowJoin || epoch != joinEpoch || now < nextJoin || join == null) return;
+            if (stopping || !subscribed || !wanted.AllowJoin || epoch != joinEpoch || now < nextJoin || join == null) return;
             nextJoin = now + 5000;
+            pendingJoin = null;
         }
-        try { join(code); } catch (Exception) { }
+        // Verify off the UI thread, without holding the gate. If verification
+        // fails, still offer the existing manual confirmation dialog.
+        bool trusted = TrustedDesktop(pipe);
+        lock (gate)
+        {
+            if (stopping || !subscribed || !wanted.AllowJoin || epoch != joinEpoch) return;
+            claimUntil = receivedAt + ClaimMs;
+            if (trusted && clock.ElapsedMilliseconds < claimUntil) pendingJoin = code;
+        }
+        try { join(code); } catch (Exception) { lock (gate) pendingJoin = null; }
     }
 
     void Run()
@@ -267,7 +297,7 @@ internal sealed class DiscordRpc : IDisposable
                 using (SafeFileHandle handle = Open())
                 {
                     try { Session(handle); }
-                    finally { subscribed = false; }
+                    finally { lock (gate) { subscribed = false; pendingJoin = null; ++joinEpoch; } }
                 }
             }
             catch (Rejected) { Report("rejected"); retry = RejectMs; }
@@ -286,6 +316,112 @@ internal sealed class DiscordRpc : IDisposable
     }
 
     sealed class Rejected : Exception { }
+
+    [DllImport("kernel32.dll")]
+    static extern bool GetNamedPipeServerProcessId(SafeFileHandle pipe, out uint processId);
+
+    internal static bool DesktopIdentity(string file, string publisher)
+    {
+        return (String.Equals(file,"Discord.exe",StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(file,"DiscordPTB.exe",StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(file,"DiscordCanary.exe",StringComparison.OrdinalIgnoreCase)) &&
+               (publisher=="Discord Inc." || publisher=="Discord, Inc." || publisher=="Discord Inc");
+    }
+
+    bool TrustedDesktop(SafeFileHandle pipe)
+    {
+        try
+        {
+            uint owner;
+            if (!GetNamedPipeServerProcessId(pipe,out owner) || owner==0 || owner>Int32.MaxValue) return false;
+#if DISCORD_RPC_MOCK
+            // The test pipe is private to this process and never looks up Discord.
+            return owner==pid && MockSignedServer;
+#else
+            using (var app=Process.GetCurrentProcess())
+            using (var server=Process.GetProcessById((int)owner))
+            {
+                if (server.SessionId!=app.SessionId || server.HasExited) return false;
+                string path=server.MainModule.FileName;
+                if (path.Length<4 || path[1]!=':' || path[2]!='\\' ||
+                    new DriveInfo(path.Substring(0,3)).DriveType!=DriveType.Fixed) return false;
+                string signer=VerifiedPublisher(path);
+                uint after,available;
+                return DesktopIdentity(Path.GetFileName(path),signer) && !server.HasExited &&
+                       GetNamedPipeServerProcessId(pipe,out after) && owner==after &&
+                       PeekNamedPipe(pipe,IntPtr.Zero,0,IntPtr.Zero,out available,IntPtr.Zero);
+            }
+#endif
+        }
+        catch (Exception) { return false; }
+    }
+
+#if !DISCORD_RPC_MOCK
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct TrustFile {
+        internal uint Size;
+        [MarshalAs(UnmanagedType.LPWStr)] internal string Path;
+        internal IntPtr File, Subject;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct TrustData {
+        internal uint Size;
+        internal IntPtr Policy,Sip;
+        internal uint UI,Revocation,Choice;
+        internal IntPtr File;
+        internal uint Action;
+        internal IntPtr State,Url;
+        internal uint Flags,Context;
+        internal IntPtr Signatures;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProviderCertHeader { internal uint Size; internal IntPtr Certificate; }
+    [DllImport("wintrust.dll",ExactSpelling=true)]
+    static extern int WinVerifyTrust(IntPtr window,ref Guid action,ref TrustData data);
+    [DllImport("wintrust.dll",ExactSpelling=true)]
+    static extern IntPtr WTHelperProvDataFromStateData(IntPtr state);
+    [DllImport("wintrust.dll",ExactSpelling=true)]
+    static extern IntPtr WTHelperGetProvSignerFromChain(IntPtr data,uint index,bool counter,uint counterIndex);
+    [DllImport("wintrust.dll",ExactSpelling=true)]
+    static extern IntPtr WTHelperGetProvCertFromChain(IntPtr signer,uint index);
+
+    // Use the leaf of the chain Windows actually validated. Check only
+    // local Authenticode data, without prompts, downloads or online revocation.
+    static string VerifiedPublisher(string path)
+    {
+        var verify=new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
+        var file=new TrustFile {Size=(uint)Marshal.SizeOf(typeof(TrustFile)),Path=path};
+        const uint NoUI=2, FileChoice=1, Verify=1, CloseState=2, CacheOnly=0x1000, NoRevocation=0x10;
+        var data=new TrustData { Size=(uint)Marshal.SizeOf(typeof(TrustData)), UI=NoUI, Choice=FileChoice,
+                                  Action=Verify, Flags=CacheOnly|NoRevocation };
+        data.File=Marshal.AllocHGlobal((int)file.Size);
+        try
+        {
+            Marshal.StructureToPtr(file,data.File,false);
+            try
+            {
+                if (WinVerifyTrust(new IntPtr(-1),ref verify,ref data)!=0 || data.State==IntPtr.Zero) return null;
+                IntPtr provider=WTHelperProvDataFromStateData(data.State);
+                if (provider==IntPtr.Zero) return null;
+                IntPtr signer=WTHelperGetProvSignerFromChain(provider,0,false,0);
+                if (signer==IntPtr.Zero) return null;
+                IntPtr leaf=WTHelperGetProvCertFromChain(signer,0);
+                if (leaf==IntPtr.Zero) return null;
+                var cert=(ProviderCertHeader)Marshal.PtrToStructure(leaf,typeof(ProviderCertHeader));
+                if (cert.Certificate==IntPtr.Zero) return null;
+                using (var x509=new X509Certificate2(cert.Certificate))
+                    return x509.GetNameInfo(X509NameType.SimpleName,false);
+            }
+            finally
+            {
+                data.Action=CloseState;
+                if (data.State!=IntPtr.Zero) WinVerifyTrust(new IntPtr(-1),ref verify,ref data);
+                Marshal.DestroyStructure(data.File,typeof(TrustFile));
+            }
+        }
+        finally { Marshal.FreeHGlobal(data.File); }
+    }
+#endif
 
     [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
@@ -431,7 +567,7 @@ internal sealed class DiscordRpc : IDisposable
         bool ready = false, named = true;
         bool invitation = false, invitesSupported = true, published = false, assets = true, extended = true;
         string pending = null, subscription = null, earlyJoin = null;
-        long earlyEpoch = 0;
+        long earlyEpoch = 0, earlyTime = 0;
         // A client rejecting Watching should still get all supported game fields.
         bool watchAssets = true, watchName = true;
         Activity sent = null, suppressedWatch = null;
@@ -512,12 +648,12 @@ internal sealed class DiscordRpc : IDisposable
                     {
                         subscription = null;
                         subscribed = true;
-                        if (earlyJoin != null) DeliverJoin(earlyJoin, earlyEpoch);
+                        if (earlyJoin != null) DeliverJoin(pipe, earlyJoin, earlyEpoch, earlyTime);
                         earlyJoin = null;
                     }
                     else subscriptionFailed = true;
                 }
-                else if (ready && (subscribed || subscription != null) &&
+                else if (ready && (subscribed || subscription != null) && Get(message, "nonce")==null &&
                          cmd == "DISPATCH" && evt == "ACTIVITY_JOIN")
                 {
                     string code = Get(Get(message, "data") as Fields, "secret") as string;
@@ -525,13 +661,14 @@ internal sealed class DiscordRpc : IDisposable
                     {
                         long epoch;
                         lock (gate) epoch = wanted.AllowJoin ? joinEpoch : -1;
-                        if (subscribed) DeliverJoin(code, epoch);
+                        if (subscribed) DeliverJoin(pipe, code, epoch, clock.ElapsedMilliseconds);
                         else if (earlyJoin == null && epoch >= 0)
                         {
                             // Cold-start dispatch can precede the subscription ACK.
                             // Keep at most one for this IPC session and UI state.
                             earlyJoin = code;
                             earlyEpoch = epoch;
+                            earlyTime = clock.ElapsedMilliseconds;
                         }
                     }
                 }
@@ -578,6 +715,7 @@ internal sealed class DiscordRpc : IDisposable
             Activity current;
             lock (gate)
             {
+                if (pendingJoin != null && now >= claimUntil) pendingJoin = null;
                 if (sent == Menu && pending == null) clearRequired = false;
                 current = clearRequired || wanted == suppressedWatch ? Menu : wanted;
             }

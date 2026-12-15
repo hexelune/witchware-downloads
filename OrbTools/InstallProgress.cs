@@ -93,7 +93,7 @@ internal sealed partial class OrbitalsPC {
         busy.Invalidate();
         setupJournal.Visible=setupProgress.Visible=setupJob;
         output.Visible=!setupJob;
-        output.Height=setupJob?240:141;
+        LayoutLog(setupJob);
         if(!setupJob)return;
         setupJournal.Text="Открыть журнал";
         request.Visible=pair.Visible=bar.Visible=false;

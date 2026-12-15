@@ -59,11 +59,13 @@ internal sealed partial class OrbitalsPC {
         bool measured;
         int index=SuggestedProfile(editing,height,out measured);
         string name=index==1?"«Слабый ПК»":"«Мощный ПК»";
-        profileAdvice.Text=(measured?"По замерам FPS":"По характеристикам ПК")+"\nСовет   ·   "+name;
+        profileAdvice.Text=(measured?"По замерам FPS":"По характеристикам ПК")+"\nСоветуем "+name;
+        profileAdvice.AccessibleName="Рекомендуемый профиль "+name;
         string reason=!measured?hardwareText:
             "Два сеанса в одной главе на профиле «Мощный ПК» при "+height+"p.\n"+
             (index==0?"Среднее от 59 FPS, 1% low от 55 FPS, без кадров от 50 мс.":
                 "Оба раза в среднем меньше 55 FPS. Попробуйте 1080p.");
-        tips.SetToolTip(profileAdvice,reason+"\nПрофиль изменится только после вашего выбора.");
+        profileAdvice.AccessibleDescription=reason+"\nПрофиль изменится только после вашего выбора.";
+        tips.SetToolTip(profileAdvice,profileAdvice.AccessibleDescription);
     }
 }

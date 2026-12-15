@@ -321,6 +321,10 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData) {
+        if(keyData==(Keys.Control|Keys.Shift|Keys.C) && copyReport!=null && copyReport.Visible) {
+            if((msg.LParam.ToInt64() & (1L<<30))==0)copyReport.PerformClick();
+            return true;
+        }
         if(keyData==Keys.F8 && !working){if((msg.LParam.ToInt64() & (1L<<30))==0) ShowAtelierPadTest(); return true;}
         if (keyData==Keys.F1) {
             if ((msg.LParam.ToInt64() & (1L<<30))==0) OpenGuide();
@@ -383,7 +387,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
         try{DiscordLaunch.Refresh(DiscordApplicationId,LauncherFile);}catch(Exception){}
         presence=new DiscordRpc(DiscordApplicationId,
             value=>OnUi(delegate {DiscordState(value);}),
-            code=>OnUi(delegate {DiscordInvitation(code);}));
+            code=>OnUi(delegate {DiscordInvitation(code,presence!=null && presence.TryClaimJoin(code));}));
         Status("idle");
         // Measure interaction with this launcher only. Never poll system-wide input.
         Application.AddMessageFilter(this);
@@ -536,6 +540,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
            (action!="web-host" && action!="web-join"))return;
         title.Text="Нет соединения";
         hint.Text="Не удалось соединиться напрямую. Попробуйте обычную комнату с одним кодом.";
+        LayoutLog(false);
         request.Visible=true;
         request.SetBounds(0,177,AreaW,83);
         request.Text=action=="web-host"
@@ -694,7 +699,9 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             request.Text = "Введите номер комнаты, адрес IPv4 или R для повторного поиска.";
             return;
         }
+        bool manual=!confirming && transfer=="@iroh-invite" && RelayRoom && action=="web-join";
         Reply(text);
+        if(manual && !answer.Visible)RoomStep("search");
     }
     void CancelOperation() {
         if(action=="install"){PauseInstall(false);return;}
@@ -708,6 +715,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
         try {
             proc.StandardInput.WriteLine(reply);
             proc.StandardInput.Flush();
+            if(reply=="!shown"){pairReceiptSent=true;return;}
             submit.Visible = answer.Visible = false;
             answer.Clear();
             AcceptButton = null;
@@ -732,6 +740,19 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
     }
     void Line(string line) {
         if (string.IsNullOrWhiteSpace(line)) return;
+        if(line.StartsWith("@pair-view",StringComparison.Ordinal)){
+            // One atomic presentation request. A retry can repair a hidden card,
+            // but must never confirm, re-send or leak digits to the log.
+            if(!working || action!="web-join" || !RelayRoom || roomCancelled || pairingFailed ||
+               preparingForPlay || lobbyReady || pairReceiptSent || confirming ||
+               !line.StartsWith("@pair-view ",StringComparison.Ordinal) || !RegexDigits(line.Substring(11)) ||
+               (roomPhase!="search" && roomPhase!="reply" && roomPhase!="versions" && roomPhase!="digits"))return;
+            string value=line.Substring(11);
+            if(pair.Text.Length!=0 && pair.Text!=value)return;
+            Line("@pair "+value);
+            AcknowledgePairScreen();
+            return;
+        }
         if(line=="@room-reply" || line=="@pair-wait" || line=="@pair-ui"){
             if(!working || !RelayRoom || roomCancelled || pairingFailed || preparingForPlay)return;
             if(line=="@pair-ui")AcknowledgePairScreen();
@@ -995,6 +1016,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             p.StartInfo.EnvironmentVariables["WITCHWARE_FX_DIR"] = LauncherDirectory;
             p.StartInfo.EnvironmentVariables["WITCHWARE_ROOM"] = RelayRoom?"1":"0";
             p.StartInfo.EnvironmentVariables["WITCHWARE_PAIR_UI"] = RelayRoom?"1":"0";
+            p.StartInfo.EnvironmentVariables["WITCHWARE_PAIR_VIEW"] = RelayRoom?"1":"0";
             p.StartInfo.EnvironmentVariables["WITCHWARE_VLAN"] = VirtualRoom?"1":"0";
             if(VirtualRoom)p.StartInfo.EnvironmentVariables["WITCHWARE_LAUNCHER"]=LauncherFile;
             else p.StartInfo.EnvironmentVariables.Remove("WITCHWARE_LAUNCHER");
@@ -1142,6 +1164,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             if(ok && what=="repair")title.Text="Файлы проверены";
             back.Text = (level||what=="series") && HasLevelTests() ? "К уровням" : new[]{"backup","restore","check","repair"}.Contains(what) ? "К сервису" : Installed() ? "В меню" : "К установке";
             back.Visible = true;
+            if(what!="install" && what!="prepare" && what!="fps" && !preparing)FinishSessionLog(ok,cancelled);
             if(!ok && !cancelled && pairingFailed) {
                 title.Text="Нет соединения";
                 hint.Text=RelayRoom

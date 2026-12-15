@@ -12,6 +12,120 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed partial class OrbitalsPC {
+    // Copy only the text of the current view, never stdin, an invite field,
+    // a file from disk or the raw session log. Redaction leaves the UI intact.
+    static readonly System.Text.RegularExpressions.Regex PrivateLogValue =
+        new System.Text.RegularExpressions.Regex(
+            @"(?ix)(?: (?:WW[QL]1|IP1|ORB[12]-[HJ])-[a-z0-9_-]+ | WW1(?:[\s-]*[A-Z2-9]){36} " +
+            @"| \b(?:gh[pousr]_|github_pat_)[a-z0-9_]+ | \b(?:https?|wss?|file)://\S+ " +
+            @"| (?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?![\w.]) " +
+            @"| (?<![\w:])(?=[a-f0-9:]*::|(?:[a-f0-9]{1,4}:){7})[a-f0-9:]+(?:%[\w.-]+)?(?![\w:]) " +
+            @"| (?<!\w)(?:[a-z]:[\\/]|\\\\|//)[^\r\n]* " +
+            @"| [\w.+-]+@[\w.-]+\.[a-z]{2,} | (?<!\w)[a-z0-9_+/=-]{48,}(?!\w) )",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(60));
+    static readonly System.Text.RegularExpressions.Regex PrivateLogLine =
+        new System.Text.RegularExpressions.Regex(
+            @"(?i)^\s*(?:@|файл игры\b|исходный файл\b|report id\b|путь к вашей|код приглашения|(?:[0-9] *){6}$)" +
+            @"|(?:\.nup\b|\.nca\b|\.xci\b|\.nsp\b|(?:пароль|password|token|secret|authorization|ключ активации|код комнаты)\s*[:=])",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(60));
+
+    static string CleanLog(string source) {
+        if(String.IsNullOrWhiteSpace(source))return "";
+        var text=new StringBuilder();
+        bool hidden=false;
+        using(var reader=new StringReader(source)){
+            string row;
+            while((row=reader.ReadLine())!=null) {
+                if(row.Length>4096 || PrivateLogLine.IsMatch(row)){hidden=true;continue;}
+                var clean=PrivateLogValue.Replace(row,"[скрыто]");
+                if(clean!=row)hidden=true;
+                text.AppendLine(clean);
+            }
+        }
+        if(hidden)text.AppendLine("Часть данных скрыта при копировании.");
+        return text.ToString().Trim();
+    }
+
+    Key ReportButton(Control parent,int x,int y,int width,Func<string> read){
+        Key button=null;
+        const string caption="Копировать отчёт";
+        var feedback=new System.Windows.Forms.Timer{Interval=2300};
+        Action reset=delegate{
+            feedback.Stop();
+            button.Text=caption;
+            button.Glyph="copyreport";
+            button.Invalidate();
+        };
+        button=Btn(parent,caption,x,y,width,42,PanelColor,delegate{
+            string result;
+            try {
+                string body=read();
+                if(String.IsNullOrWhiteSpace(body))result="Отчёт пуст";
+                else {
+                    Clipboard.SetText("WitchWare  ·  "+LocalReleaseTag+"  ·  Orbitals\r\n"+body.Trim());
+                    result="Скопировано";
+                }
+            } catch(ExternalException){result="Буфер занят";}
+              catch(System.Text.RegularExpressions.RegexMatchTimeoutException){result="Проверьте журнал";}
+              catch(IOException){result="Ошибка чтения";}
+              catch(UnauthorizedAccessException){result="Нет доступа";}
+            feedback.Stop();
+            button.Glyph=result=="Скопировано"?"done":"copyreport";
+            button.Text=result;
+            button.Invalidate();
+            feedback.Start();
+        },"copyreport");
+        button.AccessibleName=caption;
+        button.AccessibleDescription="Копирует текст в буфер обмена. Ctrl+Shift+C";
+        feedback.Tick+=delegate{reset();};
+        button.VisibleChanged+=delegate{if(!button.Visible && !button.IsDisposed)reset();};
+        button.Disposed+=delegate{feedback.Dispose();};
+        tips.SetToolTip(button,"Ctrl+Shift+C  ·  Копировать текст отчёта. Перед отправкой проверьте его содержимое.");
+        return button;
+    }
+
+    void LayoutLog(bool full){
+        output.SetBounds(full?14:10,full?54:9,AreaW-(full?28:19),full?194:141);
+        busy.Invalidate();
+    }
+    void FinishSessionLog(bool ok,bool cancelled){
+        pair.Visible=request.Visible=false;
+        LayoutLog(true);
+        if(output.TextLength>0){
+            output.SelectionStart=output.TextLength;
+            output.ScrollToCaret();
+        }
+        bool played=action=="offline" || action=="host" || action=="join" || action=="web-join" || action=="web-host";
+        if(cancelled)hint.Text="Операция остановлена. Можно вернуться в меню.";
+        else if(!ok)hint.Text="Подробности в журнале. Его можно скопировать кнопкой внизу окна.";
+        else if(played)hint.Text="Замеры доступны в разделе «Отчёт FPS». Здесь можно скопировать журнал сеанса.";
+    }
+    Key copyReport;
+    void BuildReportTools(){
+        copyReport=ReportButton(footer,676,10,238,delegate{
+            if(service.Visible)return ServiceReport();
+            if(!busy.Visible || !(output.Visible || fpsCard.Visible))return "";
+            string body=CleanLog(output.Text);
+            if(body.Length==0)return "";
+            string context=action=="fps"?"Отчёт FPS":action=="install"?"Установка":
+                           action=="prepare"?"Шейдеры":action=="web-host" || action=="host"?"Сетевая игра · Ведущий":
+                           action=="web-join" || action=="join"?"Сетевая игра · Напарник":"Журнал";
+            return context+"\r\n\r\n"+body;
+        });
+        copyReport.Visible=false;
+        EventHandler update=delegate{
+            bool active=service.Visible || (busy.Visible && (output.Visible || fpsCard.Visible) && output.TextLength>0);
+            if(copyReport.Visible!=active)copyReport.Visible=active;
+            int right=active?256:0;
+            if(footer.Padding.Right!=right)footer.Padding=new Padding(0,0,right,0);
+        };
+        service.VisibleChanged+=update;
+        output.VisibleChanged+=update;
+        output.TextChanged+=update;
+        fpsCard.VisibleChanged+=update;
+        footer.VisibleChanged+=update;
+    }
+
     static string SeriesDir {get{return Path.Combine(LevelRoot,"results");}}
     Panel service;
     Key serviceBack;
@@ -114,16 +228,16 @@ internal sealed partial class OrbitalsPC {
         var origin=TextAt(service,"Из комплекта лаунчера",244,183,208,22,14,Muted);
         origin.TextAlign=ContentAlignment.MiddleRight;
         tips.SetToolTip(origin,"Обновления берутся из текущего файла лаунчера.");
-        Btn(service,"Проверить файлы",0,211,222,42,PanelColor,()=>Run("check"));
+        Btn(service,"Проверить файлы",0,211,222,42,PanelColor,()=>Run("check"),"done");
         Btn(service,"Исправить файлы",234,211,222,42,PanelColor,delegate{
             if(MessageBox.Show(this,"Заменить отличающиеся компоненты файлами из этого комплекта? Текущие версии будут сохранены отдельно. Сохранения и данные игры останутся на месте.","Восстановление компонентов",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes) Run("repair");
-        });
+        },"shaders");
         TextAt(service,"Диагностика",2,264,213,26,17,Pale,true);
-        var events=Btn(service,"Журнал событий",234,258,222,31,PanelColor,ShowIncidents,"fps");
+        var events=Btn(service,"Журнал событий",234,293,222,42,PanelColor,ShowIncidents,"fps");
         tips.SetToolTip(events,"Автозапись просадок FPS, затемнений и проблем со связью. Только текст на этом ПК.");
         serviceHistory=Btn(service,"История приключений",0,293,222,42,PanelColor,ShowAdventures,"guide");
         tips.SetToolTip(serviceHistory,"Сеансы, время в игре, частота кадров и рекомендации");
-        serviceLevels=Btn(service,"Тест уровней",234,293,222,42,PanelColor,delegate{
+        serviceLevels=Btn(service,"Тест уровней",234,258,222,31,PanelColor,delegate{
             if(working)return;
             service.Visible=serviceBack.Visible=false;
             OpenLevels();
@@ -153,10 +267,11 @@ internal sealed partial class OrbitalsPC {
         Detect(); hardware.Text=hardwareText;
         bool available=preview?localPlay.Width<AreaW:HasLevelTests();
         serviceLevels.Visible=available;
-        serviceHistory.Width=available?222:AreaW;
+        hardware.AutoEllipsis=true;
+        tips.SetToolTip(hardware,hardware.Text);
         bool note=!preview && HasSessionNote();
         serviceNote.Text=note?"Открыть отчёт о последней ошибке или паузе в записи →":
-            "Отчёт остаётся на этом ПК. Имена и адреса не попадут в файл.";
+            "Сохраните отчёт в файл или скопируйте его в буфер.";
         serviceNote.ForeColor=note?Lilac:Muted;
         service.Visible=serviceBack.Visible=footer.Visible=true;
         serviceBack.BringToFront(); AcceptButton=null;

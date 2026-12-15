@@ -52,13 +52,12 @@ internal sealed partial class OrbitalsPC {
             DoubleBuffered=true;
             BackColor=Ink;
             app.TextAt(this,"Сохранения",25,15,470,39,26,Pale,true);
-            var back=app.Btn(this,"Назад",580,17,138,39,PanelColor,Close,"back");
-            CancelButton=back;
+            app.DialogClose(this,"Закрыть сохранения",Close);
             app.TextAt(this,CurrentStatus(),27,57,689,26,15,Muted);
-            app.Btn(this,"Папка сохранений",26,91,340,44,PanelColor,OpenSaves,"folder");
+            var open=app.Btn(this,"Папка сохранений",26,91,340,44,PanelColor,OpenSaves,"folder");
             var make=app.Btn(this,"Создать копию",378,91,340,44,Ice,
                 delegate{DialogResult=DialogResult.OK;},"host");
-            make.Enabled=FolderExists(Saves);
+            open.Enabled=make.Enabled=FolderExists(Saves);
             app.TextAt(this,"Резервные копии",26,154,319,32,19,Pale,true);
             count=app.TextAt(this,"",344,154,372,31,14,Muted);
             count.TextAlign=ContentAlignment.MiddleRight;
@@ -73,11 +72,15 @@ internal sealed partial class OrbitalsPC {
                 Font=new Font("Segoe UI",15,GraphicsUnit.Pixel),AccessibleName="Копии по дате, типу и размеру"};
             rows.DrawItem+=DrawRow;
             shelf.Controls.Add(rows);
-            app.TextAt(this,"WitchWare копирует сохранения перед запуском игры и обновлением компонентов.\nХранятся 20 последних автокопий и все ручные копии.",27,393,690,49,15,Muted);
-            folder=app.Btn(this,"Папка копий",26,452,204,44,PanelColor,OpenCopies,"folder");
+            app.TextAt(this,"WitchWare создаёт копию перед запуском игры и обновлением компонентов.\nЗдесь хранятся 20 последних автокопий и все ручные копии.",27,396,690,49,15,Muted);
+            var bar=DialogBar(this);
+            folder=app.Btn(bar,"Папка копий",25,11,177,42,PanelColor,OpenCopies,"folder");
             folder.Enabled=FolderExists(Copies);
-            app.Btn(this,"Выбрать ZIP…",242,452,201,44,PanelColor,ChooseFile);
-            restore=app.Btn(this,"Восстановить",455,452,263,44,PanelColor,RestoreSelected);
+            var choose=app.Btn(bar,"Выбрать ZIP…",214,11,150,42,PanelColor,ChooseFile);
+            choose.AccessibleDescription="Восстановить сохранения из архива WitchWare в другой папке.";
+            restore=app.Btn(bar,"Восстановить…",376,11,197,42,PanelColor,RestoreSelected);
+            restore.AccessibleDescription="Восстановить выбранную копию после подтверждения.";
+            CancelButton=app.Btn(bar,"Готово",585,11,132,42,Ice,Close);
             restore.Enabled=false;
             rows.SelectedIndexChanged+=delegate{restore.Enabled=rows.SelectedIndex>=0;};
             Shown+=delegate{LoadCopies();};
@@ -104,7 +107,7 @@ internal sealed partial class OrbitalsPC {
                 if(Local(path) && File.Exists(path))
                     return "Последняя контрольная точка   ·   "+File.GetLastWriteTime(path).ToString("dd.MM.yyyy   HH:mm");
                 if(FolderExists(UserSaves))
-                    return "Контрольной точки пока нет. В копию войдут доступные файлы профиля и настроек.";
+                    return "Контрольной точки пока нет. Можно скопировать профиль и настройки.";
                 if(FolderExists(Saves))return "Копия сохранит все доступные игровые профили и настройки.";
             } catch {return "Не удалось прочитать сведения о текущем сохранении.";}
             return "Папка сохранений появится после первого запуска игры.";
@@ -207,7 +210,8 @@ internal sealed partial class OrbitalsPC {
             } else {
                 empty.Text=items==null?"Папка копий недоступна":"Копий Orbitals пока нет";
                 help.Text=items==null?"Проверьте доступ к папке или выберите локальный архив.":
-                    "Создайте первую копию или нажмите «Выбрать ZIP…»,\nесли сохранили архив WitchWare в другой папке.";
+                    FolderExists(Saves)?"Создайте первую копию или выберите архив WitchWare\nиз другой папки кнопкой «Выбрать ZIP…».":
+                    "Сначала запустите игру. Если у вас уже есть копия WitchWare,\nнажмите «Выбрать ZIP…».";
             }
         }
         void DrawRow(object sender,DrawItemEventArgs e) {

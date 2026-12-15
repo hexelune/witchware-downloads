@@ -76,7 +76,7 @@ internal sealed partial class OrbitalsPC {
     sealed class RemovalDialog : Form {
         readonly KeepItem saves, settings, nup;
         readonly Label size, note;
-        readonly Key next, back;
+        readonly Key next, back, exit;
         bool validating;
         internal string Arguments;
         internal bool KeepSaves {get{return saves.Checked;}}
@@ -90,16 +90,20 @@ internal sealed partial class OrbitalsPC {
             ShowInTaskbar=false;
             BackColor=Ink;
             DoubleBuffered=true;
-            app.TextAt(this,Text,25,15,470,40,26,Pale,true);
-            app.TextAt(this,"1.0.5",485,20,105,29,16,Lilac,true).TextAlign=ContentAlignment.MiddleRight;
-            size=app.TextAt(this,"Файлы игры, сборка, моды, шейдеры и тестовые копии",27,59,566,30,15,Muted);
-            saves=new KeepItem("Оставить сохранения","Прогресс, история приключений и резервные копии целиком.",99);
+            app.TextAt(this,Text,25,15,380,40,26,Pale,true);
+            app.TextAt(this,"Версия 1.0.5",415,19,135,29,15,Lilac,true).TextAlign=ContentAlignment.MiddleRight;
+            exit=app.DialogClose(this,"Отменить удаление",Close);
+            size=app.TextAt(this,"Подсчитываю размер игры, модов и кэша…",27,59,566,30,15,Muted);
+            saves=new KeepItem("Оставить сохранения","Прогресс, история приключений и все резервные копии.",99);
             settings=new KeepItem("Оставить настройки игры","Графика, звук, управление, калибровка и профиль ПК.",174);
             nup=new KeepItem("Оставить исходный файл игры","Для повторной установки понадобится ваша копия игры.",249);
             Controls.AddRange(new Control[]{saves,settings,nup});
-            note=app.TextAt(this,"",27,329,565,88,15,Lilac);
-            back=app.Btn(this,"Отмена",26,435,214,44,PanelColor,Close,"back");
-            next=app.Btn(this,"Продолжить",252,435,342,44,Ice,Review);
+            note=app.TextAt(this,"",27,333,565,88,15,Lilac);
+            note.AutoEllipsis=true;
+            var bar=DialogBar(this);
+            back=app.Btn(bar,"Отмена",25,11,214,42,Ice,Close,"back");
+            next=app.Btn(bar,"Продолжить…",251,11,342,42,H(0x482039),Review);
+            next.AccessibleDescription="Проверить выбранные действия перед окончательным подтверждением.";
             CancelButton=back;
             ActiveControl=back;
             foreach(var item in new[]{saves,settings,nup})item.CheckedChanged+=delegate{Explain();};
@@ -110,30 +114,29 @@ internal sealed partial class OrbitalsPC {
                     long count;
                     var value=await RemovalPreview(null);
                     if(!IsDisposed && long.TryParse(value,out count))
-                        size.Text="Около "+RemovalSize(count)+"  ·  Игра и кэш без исходного файла";
+                        size.Text="Игра и кэш занимают около "+RemovalSize(count)+" без исходного файла.";
                 } catch(Exception ex) {
-                    if(!IsDisposed && !validating) {note.Text=ex.Message;note.ForeColor=Blush;}
+                    if(!IsDisposed && !validating) {size.Text="Размер игры определить не удалось.";note.Text=ex.Message;note.ForeColor=Blush;}
                 }
             };
         }
         protected override void OnPaint(PaintEventArgs e) {
             base.OnPaint(e);
             using(var pen=new Pen(Edge))e.Graphics.DrawRectangle(pen,0,0,Width-1,Height-1);
-            Fill(e.Graphics,Edge,1,416,Width-2,1);
         }
         void Explain() {
             note.ForeColor=nup.Checked && saves.Checked && settings.Checked?Lilac:Gold;
             string line=saves.Checked && settings.Checked
-                ?"Прогресс и настройки вернутся при установке в эту же папку."
-                :!saves.Checked?"Прогресс и резервные копии будут удалены безвозвратно."
+                ?"Прогресс и настройки вернутся при установке в ту же папку."
+                :!saves.Checked?"Прогресс, история и все копии будут удалены безвозвратно."
                 :"Активные настройки сбросятся. В резервных копиях они останутся.";
-            note.Text=line+"\n"+(nup.Checked?"WitchWare и общие инструменты останутся на компьютере.":
+            note.Text="Удалятся файлы игры, сборка, моды, шейдеры и тестовые копии.\n"+line+"\n"+(nup.Checked?"WitchWare и общие инструменты останутся на компьютере.":
                     "Удаление исходного файла нужно подтвердить отдельно.");
-            next.Text=nup.Checked?"Продолжить":"Выбрать файл…";
+            next.Text=nup.Checked?"Продолжить…":"Выбрать файл для удаления…";
         }
         void SetBusy(bool value) {
             validating=value;
-            saves.Enabled=settings.Enabled=nup.Enabled=back.Enabled=next.Enabled=!value;
+            saves.Enabled=settings.Enabled=nup.Enabled=back.Enabled=next.Enabled=exit.Enabled=!value;
         }
         async void Review() {
             if(validating)return;

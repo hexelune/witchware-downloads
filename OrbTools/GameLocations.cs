@@ -368,63 +368,96 @@ internal sealed partial class OrbitalsPC {
     }
 
     sealed class StorageWindow : Form {
+        sealed class TransferMeter : ProgressBar {
+            public TransferMeter() {
+                SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
+            }
+            protected override void OnPaint(PaintEventArgs e) {
+                Fill(e.Graphics,PanelColor,0,0,Width,Height);
+                Fill(e.Graphics,Ice,0,0,Width*Value/Maximum,Height);
+            }
+        }
         readonly OrbitalsPC app;
         readonly bool moving;
         readonly TextBox location;
         readonly Label note,status;
         readonly ProgressBar meter;
-        readonly Key browse,apply,close,open;
+        readonly Key browse,apply,close,open,shortcut,exit;
+        readonly TextBox current;
         bool active,done;
         internal StorageWindow(OrbitalsPC owner,bool move) {
             app=owner;moving=move;
             Text=move?"Расположение Orbitals":"Найти Orbitals";
             AutoScaleMode=AutoScaleMode.None;FormBorderStyle=FormBorderStyle.None;
             StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;
-            ClientSize=new Size(604,403);BackColor=Ink;
-            app.TextAt(this,Text,24,18,552,39,25,Pale,true);
+            ClientSize=new Size(648,move?446:403);BackColor=Ink;
+            DoubleBuffered=true;
+            app.TextAt(this,Text,25,15,549,42,26,Pale,true);
+            exit=app.DialogClose(this,"Закрыть окно расположения",Close);
+            int extra=0;
             if(move) {
-                var old=app.TextAt(this,Root.TrimEnd('\\'),26,60,278,60,15,Lilac);
-                old.AutoEllipsis=true;
-                app.tips.SetToolTip(old,Root);
-                open=app.Btn(this,"Папка игры",310,64,149,41,PanelColor,()=>app.Open(Game),"folder");
-                app.Btn(this,"Ярлык",469,64,107,41,PanelColor,delegate{
+                // A long path remains selectable and scrollable with the keyboard.
+                current=PathBox(this,"Текущая папка Orbitals",26,61,596);
+                current.ReadOnly=true;
+                current.ForeColor=Lilac;
+                current.Text=Root.TrimEnd('\\');
+                if(TextRenderer.MeasureText(current.Text,current.Font).Width>current.Width-8) {
+                    current.Multiline=true;
+                    current.WordWrap=true;
+                    current.Height=52;
+                    extra=23;
+                    Height+=extra;
+                }
+                app.tips.SetToolTip(current,current.Text);
+                open=app.Btn(this,"Папка игры",26,102+extra,267,41,PanelColor,()=>app.Open(Game),"folder");
+                shortcut=app.Btn(this,"Создать ярлык на рабочем столе",305,102+extra,317,41,PanelColor,delegate{
                     if(active)return;
                     try {EnsureShortcut();app.shortcutWarning=false;status.Text="Ярлык на рабочем столе готов.";}
                     catch {status.Text="Проверьте доступ к рабочему столу.";}
                 });
             } else {
-                app.TextAt(this,"Укажите папку, где лежат OrbTools и Liftoff-Dev. Лаунчер проверит установку и запомнит новый путь.",26,64,550,58,16,Lilac);
+                app.TextAt(this,"Если вы переместили игру или лаунчер, укажите папку установки.\nWitchWare проверит файлы и запомнит новый путь.",26,61,596,54,16,Lilac);
             }
-            app.TextAt(this,move?"Перенести в пустую папку":"Папка установленной игры",26,131,540,27,16,Blush,true);
-            location=PathBox(this,"Папка Orbitals",26,171,411);
-            browse=app.Btn(this,"Обзор",448,164,128,41,PanelColor,delegate{
+            int y=move?163+extra:120;
+            string caption=move?"Куда перенести игру":"Папка установленной игры";
+            app.TextAt(this,caption,26,y,596,27,16,Blush,true);
+            location=PathBox(this,caption,26,y+38,454);
+            browse=app.Btn(this,"Обзор",492,y+32,130,41,PanelColor,delegate{
                 string p=app.PickLocation(this,move?"Пустая папка для переноса":"Папка с OrbTools и Liftoff-Dev",location.Text,move);
                 if(p!=null)location.Text=p;
             },"folder");
             note=app.TextAt(this,move?
-                "Перенесу игру, моды, сохранения и настройки. Удалю прежние файлы только после сверки копии. Лаунчер и исходный файл останутся на месте.":
-                "Выберите папку, куда вы установили игру через WitchWare. Повторная установка не потребуется.",26,216,550,65,15,Muted);
-            meter=new ProgressBar{Bounds=new Rectangle(26,281,550,7),Visible=false};
+                "Выберите пустую папку на диске NTFS. Игра, моды, сохранения и настройки переедут вместе. Прежние файлы удалятся только после проверки копии. Лаунчер и исходный файл останутся на месте.":
+                "В нужной папке должны быть две подпапки — OrbTools и Liftoff-Dev.\nПовторная установка игры не понадобится.",26,y+87,596,65,15,Muted);
+            note.AutoEllipsis=true;
+            meter=new TransferMeter{Bounds=new Rectangle(26,y+155,596,7),Visible=false,AccessibleName="Проверка файлов Orbitals"};
             Controls.Add(meter);
-            status=app.TextAt(this,"",26,291,550,35,15,Gold,true);
-            close=app.Btn(this,"Назад",26,337,220,44,PanelColor,Close,"back");
-            apply=app.Btn(this,move?"Перенести игру":"Подключить игру",258,337,318,44,Ice,Apply);
+            status=app.TextAt(this,"",26,y+169,596,44,15,Gold,true);
+            var bar=DialogBar(this);
+            close=app.Btn(bar,"Назад",25,11,220,42,PanelColor,Close,"back");
+            apply=app.Btn(bar,move?"Перенести игру":"Подключить игру",257,11,364,42,Ice,Apply);
             apply.Enabled=false;
             location.TextChanged+=delegate{apply.Enabled=location.Text.Trim().Length>0;};
             CancelButton=close;
+            ActiveControl=location;
             FormClosing+=delegate(object sender,FormClosingEventArgs e) {
                 if(active && e.CloseReason!=CloseReason.WindowsShutDown)e.Cancel=true;
                 if(done)DialogResult=DialogResult.OK;
             };
         }
+        protected override void OnPaint(PaintEventArgs e) {
+            base.OnPaint(e);
+            using(var pen=new Pen(Edge))e.Graphics.DrawRectangle(pen,0,0,Width-1,Height-1);
+        }
         async void Apply() {
             if(active)return;
             if(done){DialogResult=DialogResult.OK;return;}
             active=true;
-            apply.Enabled=close.Enabled=browse.Enabled=false;
+            apply.Enabled=close.Enabled=browse.Enabled=exit.Enabled=false;
             location.ReadOnly=true;
-            if(open!=null)open.Enabled=false;
+            if(open!=null)open.Enabled=shortcut.Enabled=false;
             meter.Visible=true;meter.Value=0;
+            note.ForeColor=Muted;
             status.Text="Проверяю папки…";
             try {
                 string source=moving?ValidateGameFolder(Root):SavedFolder(GameId);
@@ -437,7 +470,7 @@ internal sealed partial class OrbitalsPC {
                 string step=moving?"Перенос и проверка":"Проверка установки";
                 IProgress<int> progress=new Progress<int>(n=>{
                     if(IsDisposed || !active)return;
-                    meter.Value=n;status.Text=step+"   ·   "+n+"%";
+                    meter.Value=n;meter.Invalidate();status.Text=step+"   ·   "+n+"%";
                 });
                 if(moving && await Task.Run(()=>MoveRequiresRecovery(source))) {
                     if(!app.EnsureActivation(true,this)){
@@ -454,12 +487,16 @@ internal sealed partial class OrbitalsPC {
                 ValidateGameFolder(dest);
                 ActivateFolder(dest);
                 done=true;
+                if(current!=null) {
+                    current.Text=dest;
+                    app.tips.SetToolTip(current,dest);
+                }
                 if(moving) {
                     step="Освобождаю прежнюю папку";
                     status.Text=step+"…";
                     await Task.Run(()=>MoveFiles(source,dest,"cleanup",progress));
                 }
-                meter.Value=100;
+                meter.Value=100;meter.Invalidate();
                 note.Text=dest;
                 status.Text=moving?"Игра перенесена. Новый путь сохранён.":"Игра подключена.";
                 if(!moving && Stored("","ShortcutTarget")=="") {
@@ -472,10 +509,10 @@ internal sealed partial class OrbitalsPC {
             } finally {
                 active=false;
                 if(!IsDisposed) {
-                    if(done) {apply.Text="Готово";close.Visible=false;}
-                    else {location.ReadOnly=false;browse.Enabled=close.Enabled=true;if(open!=null)open.Enabled=true;}
-                    if(done && open!=null)open.Visible=false;
-                    apply.Enabled=true;
+                    exit.Enabled=apply.Enabled=true;
+                    if(done) {apply.Text="Готово";close.Visible=false;apply.Select();}
+                    else {location.ReadOnly=false;browse.Enabled=close.Enabled=true;}
+                    if(open!=null)open.Enabled=shortcut.Enabled=true;
                 }
             }
         }

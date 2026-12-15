@@ -30,6 +30,14 @@ internal sealed partial class OrbitalsPC {
         readonly Label note,heading;
         readonly ListBox rows;
         readonly TextBox report;
+        readonly Key copyIncident;
+        protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
+            if(keyData==(Keys.Control|Keys.Shift|Keys.C) && copyIncident!=null && copyIncident.Enabled) {
+                if((msg.LParam.ToInt64() & (1L<<30))==0)copyIncident.PerformClick();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg,keyData);
+        }
         bool updating;
 
         sealed class Entry {
@@ -112,9 +120,17 @@ internal sealed partial class OrbitalsPC {
             }
             var bar=new Panel{Bounds=new Rectangle(1,509,808,64),BackColor=Footer};
             Controls.Add(bar);
-            var warn=app.TextAt(bar,"При загрузке и смене сцен возможны\nложные срабатывания.",27,8,380,48,14,Muted);
+            var warn=app.TextAt(bar,"При смене сцен возможны\nложные срабатывания.",27,8,208,48,14,Muted);
             warn.TextAlign=ContentAlignment.MiddleLeft;
-            var open=app.Btn(bar,"Открыть папку",436,11,197,42,PanelColor,OpenFolder,"folder");
+            copyIncident=app.ReportButton(bar,242,11,208,delegate{
+                return report.TextLength==0?"":heading.Text+"\r\n"+CleanLog(report.Text);
+            });
+            copyIncident.Enabled=rows.Items.Count>0;
+            rows.SelectedIndexChanged+=delegate{
+                copyIncident.Enabled=rows.SelectedItem!=null;
+                copyIncident.Text="Копировать отчёт";copyIncident.Glyph="copyreport";
+            };
+            var open=app.Btn(bar,"Открыть папку",462,11,174,42,PanelColor,OpenFolder,"folder");
             open.Enabled=available;
             CancelButton=app.Btn(bar,"Готово",648,11,132,42,Ice,Close);
             if(skipped && rows.Items.Count>0)note.Text="Часть журналов недоступна или не прошла проверку.";

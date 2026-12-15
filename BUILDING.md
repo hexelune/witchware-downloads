@@ -25,7 +25,7 @@
 
 ## Сборка лаунчера
 
-Нужны Windows x64, CPython 3.14 x64 и компилятор C# из .NET Framework 4.x. Распакуйте исходники в отдельную папку с коротким путём. Закройте запущенный лаунчер. Скачайте [Witchware.exe для beta.20](https://github.com/hexelune/witchware-downloads/releases/download/v0.1.0-beta.20/Witchware.exe) в другую папку.
+Нужны Windows x64, CPython 3.14 x64 и компилятор C# из .NET Framework 4.x. Распакуйте исходники в отдельную папку с коротким путём. Закройте запущенный лаунчер. Скачайте [Witchware.exe для beta.21](https://github.com/hexelune/witchware-downloads/releases/download/v0.1.0-beta.21/Witchware.exe) в другую папку.
 
 Из корня исходников в PowerShell выполните
 

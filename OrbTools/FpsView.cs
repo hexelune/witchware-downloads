@@ -54,7 +54,7 @@ internal sealed partial class OrbitalsPC {
     void FinishPerformanceReport(bool ok) {
         title.Text="Отчёт FPS";
         pair.Visible=request.Visible=bar.Visible=false;
-        output.Height=240;
+        LayoutLog(true);
         busy.Invalidate();
         if(ok && fpsEmpty && fpsData==null) {
             hint.Text="Здесь появится график за последнюю минуту игры.";

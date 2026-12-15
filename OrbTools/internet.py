@@ -30,6 +30,10 @@ _GAME_MAGIC = b"ORB" + bytes([GAME_PROTOCOL])
 MAX_SDP = 24576
 _METER = b"ORBNET\x01\x00"
 _INFO_NONCE = _METER + b"WCHINFO\x01"
+# Capability in the existing random extension. Older endpoints read the
+# unchanged version prefix, and only two capable peers use the fallback.
+_PAIR_CAP = _INFO_NONCE + b"\x91\x21"
+_PAIR_BACKUP = _METER + b"WPAIR\x01"
 _INFO = struct.Struct("!BBBBB6s")  # role, game major/minor/patch, ORB version, runtime build ID
 _PROBE = struct.Struct("!8sBBQ")
 _TAG = 16
@@ -578,15 +582,20 @@ class Console:
     def ask(self, prompt, *, peer=None, timeout=None):
         print(prompt, flush=True)
         deadline = time.monotonic() + timeout if timeout is not None else None
+        view = prompt.startswith("@pair-view ")
+        replay = time.monotonic() + 2.
         while True:
             self.check()
+            if view and time.monotonic() >= replay:
+                print(prompt, flush=True)
+                replay = time.monotonic() + 4.
             if peer is not None and peer.closed:
                 raise ConnectionError("Связь прервалась до сверки цифр. Создайте новую комнату.")
             wait = .25
             if deadline is not None:
                 wait = min(wait, deadline - time.monotonic())
                 if wait <= 0:
-                    if prompt == "@pair-ui":
+                    if view or prompt == "@pair-ui":
                         raise TimeoutError("Не удалось показать цифры в лаунчере. Перезапустите WitchWare.")
                     raise TimeoutError("Время сверки истекло. Создайте новую комнату.")
             try:
@@ -618,6 +627,10 @@ class Tunnel:
         self.meter = self.game_key = self.last_game = self.previous_stage = None
         self.game_sender = self.game_seq = 0
         self.game_end = threading.Event()
+        self._pair_fallback = False
+        self._pair_expected = self._late_identity = None
+        self._pair_retry = None
+        self._pair_arrived = threading.Event()
         self.monitor = self.repeat = None
         self.stop = threading.Event()
         self.sock = None
@@ -648,6 +661,10 @@ class Tunnel:
         if self.stop.is_set():
             return
         if data.startswith(_METER):
+            expected = self._pair_expected
+            if expected is not None and hmac.compare_digest(data, expected):
+                self._pair_arrived.set()
+                return
             reply = self.meter.receive(data) if self.meter else None
             if reply:
                 self.rtc.send(reply)
@@ -790,17 +807,37 @@ class Tunnel:
                 # Includes WouldBlock at the end of a burst and pre-game ICMP.
                 continue
 
-    def message(self, timeout, stage=None):
-        end = time.monotonic() + timeout
-        notice = time.monotonic() + 6
+    def message(self, timeout, stage=None, *, identity=False):
+        start = time.monotonic()
+        end = start + timeout
+        notice = start + 6
+        # The stream remains authoritative for all normal traffic. Only the
+        # guest's signed "shown" receipt has a datagram fallback, never approval.
+        repeats = iter((.8, 2., 5., 10., 20., 32.))
+        retry = next(repeats) if identity and self._pair_retry else float("inf")
         while time.monotonic() < end:
             self.console.check()
             try:
-                return self.rtc.recv_control(min(.4, max(.01,end-time.monotonic())))
+                data = self.rtc.recv_control(min(.4, max(.01,end-time.monotonic())))
             except TimeoutError:
-                if self.room and stage and time.monotonic() >= notice:
+                now = time.monotonic()
+                if identity and self._pair_expected is not None and self._pair_arrived.is_set():
+                    self._late_identity = self.value(b"\x02identity")
+                    print("Напарник видит цифры. Сработал резервный канал сверки.", flush=True)
+                    return self._late_identity
+                if now - start >= retry:
+                    self.rtc.send(self._pair_retry)
+                    retry = next(repeats, float("inf"))
+                if self.room and stage and now >= notice:
                     print("Жду напарника. Этап — " + stage + ".",flush=True)
-                    notice = time.monotonic() + 10
+                    notice = end if identity else now + 10
+                continue
+            if self._late_identity is not None and hmac.compare_digest(data, self._late_identity):
+                # Ordered QUIC may subsequently deliver the original proof.
+                # It must never count as a later barrier or consume its timeout.
+                self._late_identity = None
+                continue
+            return data
         if stage:
             raise TimeoutError(f"Нет ответа за {timeout} с. Этап — {stage}. Создайте новое приглашение.")
         raise TimeoutError("Не получен ответ от напарника.")
@@ -813,7 +850,7 @@ class Tunnel:
 
     def _wait_ready(self, name, timeout, stage):
         expected = self.value(bytes([3-self.role]) + name)
-        if not hmac.compare_digest(expected, self.message(timeout, stage)):
+        if not hmac.compare_digest(expected, self.message(timeout, stage, identity=name == b"identity")):
             raise ValueError("Напарник перезапустил комнату или использует другую версию.")
 
     def barrier(self, name, timeout):
@@ -831,9 +868,14 @@ class Tunnel:
         if self.room and self.host:
             if ui:
                 print("@pair-wait", flush=True)
-            self._wait_ready(b"identity", 40, "готовность напарника к сверке")
+            try:
+                self._wait_ready(b"identity", 40, "готовность напарника к сверке")
+            finally:
+                self._pair_expected = None
         number = int.from_bytes(self.value(b"compare")[:4], "big") % 1000000
-        print(f"@pair {number:06d}", flush=True)
+        atomic = ui and not self.host and os.environ.get("WITCHWARE_PAIR_VIEW") == "1"
+        if not atomic:
+            print(f"@pair {number:06d}", flush=True)
         if self.host:
             reply = (self.console.ask("@confirm", peer=self.rtc, timeout=115) if ui
                      else self.console.ask("@confirm"))
@@ -844,14 +886,19 @@ class Tunnel:
                 return
         else:
             # Local UI acknowledgement is NOT permission to start the game.
-            if ui and self.console.ask("@pair-ui", peer=self.rtc, timeout=15) != "!shown":
+            view = f"@pair-view {number:06d}" if atomic else "@pair-ui"
+            if ui and self.console.ask(view, peer=self.rtc, timeout=15) != "!shown":
                 raise Cancelled()
+            if ui:
+                print("Цифры показаны. Передаю готовность ведущему.", flush=True)
             print("Сверьте шесть цифр с ведущим. Он подтвердит подключение.", flush=True)
         self.barrier(b"identity", 120)
 
     def pair(self):
         print("Открываю комнату…" if self.room else "Подготовка прямого соединения…",flush=True)
         prefix = _INFO_NONCE if self.compatibility else _METER
+        if self.room and self.compatibility:
+            prefix = _PAIR_CAP
         nonce = prefix + secrets.token_bytes(32-len(prefix))
         if self.room:
             self.rtc.exchange(self.console, hello=VERSION + nonce,
@@ -916,7 +963,15 @@ class Tunnel:
                     print("Сверяю версии игры и моды…",flush=True)
                 self.compatibility.exchange(self, remote.startswith(_INFO_NONCE), self.rtc.send_control,
                                             lambda _: self.message(30 if self.room else 10, "сверка версий игры"))
+        if self.room and self.compatibility and remote.startswith(_PAIR_CAP):
+            self._pair_fallback = True
+            receipt = _PAIR_BACKUP + self.value(b"\x02pair-screen-ready-v1")
+            if self.host:
+                self._pair_expected = receipt
+            else:
+                self._pair_retry = receipt
         self._verify_digits()
+        self._pair_retry = None
         if self.virtual:
             import virtual_lan
             subnet = int.from_bytes(self.value(b"virtual-lan-subnet-v1")[:2],"big") & 0x3fff
@@ -945,7 +1000,9 @@ class Tunnel:
         # game probes have already exited on both PCs at this point.
         for i in (3,2,1):
             self.console.check()
-            self.barrier(bytes([i]),6)
+            # One peer can still be waiting for udp-passed (50 s) if it took
+            # the fallback. Give that peer the same deadline on the first ACK.
+            self.barrier(bytes([i]), 50 if self._pair_fallback and i == 3 else 6)
         self.drop_mark = self._drops()  # exclude the short-lived LAN test
         self.game_key = self.value(b"game")[:16]
 

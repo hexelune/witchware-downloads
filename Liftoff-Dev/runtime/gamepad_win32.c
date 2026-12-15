@@ -477,12 +477,23 @@ void win_gamepads_poll(WinGamepad pads[WIN_GAMEPAD_SLOTS]){
   apply_triggers(pads);
 }
 
-/* Lift light game effects before the user's linear output limit. Keep the
-   two bands independent, silence exact and full scale within the device API.
-   Only called when the effect changes or the backend requests a refresh. */
+/* Double quiet effects relative to the previous square-root response. A
+   quadratic bend at 40..45% joins the two straight segments with matching
+   slopes. This leaves headroom for distinct heavy hits up to full scale.
+   Apply the user's linear output limit last, independently per motor. */
 static u16 motor_level(u16 amplitude, unsigned percent){
   if(!amplitude || !percent) return 0;
-  u32 boosted=(u32)(sqrtf((float)amplitude*65535.0f)+0.5f);
+  const float full=65535.0f, start=0.40f*full, end=0.45f*full;
+  const float cross=(start+end)*0.5f;
+  const float slope=(full-2*cross)/(full-cross);
+  const float base=floorf(sqrtf((float)amplitude*full)+0.5f);
+  float output=2*base;
+  if(base>=end) output=full-(full-base)*slope;
+  else if(base>start){
+    float d=base-start;
+    output-=(2-slope)*d*d/(2*(end-start));
+  }
+  u32 boosted=(u32)(output+0.5f);
   if(boosted>65535u) boosted=65535u;
   return (u16)((boosted*percent+50u)/100u);
 }

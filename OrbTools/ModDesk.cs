@@ -25,7 +25,7 @@ internal sealed partial class OrbitalsPC {
             public string name {get;set;}
             public long? size {get;set;}
             public bool? enabled {get;set;}
-            public override string ToString() {return name;}
+            public override string ToString() {return name+"  ·  "+(enabled==true?"Включён":"Отключён")+"  ·  "+SizeText(size.GetValueOrDefault());}
         }
 
         readonly OrbitalsPC app;
@@ -35,7 +35,7 @@ internal sealed partial class OrbitalsPC {
         bool pending;
         string catalogMetric="";
         Item Selected {get {return rows.SelectedItem as Item;}}
-        const string Hint="Новый мод включается сразу. Изменения применятся при следующем запуске игры.";
+        const string Hint="Новые моды включаются автоматически. Запустите игру, чтобы применить изменения.";
 
         internal ModDesk(OrbitalsPC owner) {
             app=owner;
@@ -47,14 +47,13 @@ internal sealed partial class OrbitalsPC {
             DoubleBuffered=true;
             ClientSize=new Size(788,540);
             BackColor=Ink;
-            app.TextAt(this,Text,24,12,348,40,26,Pale,true);
-            count=app.TextAt(this,"Установлено  0     ·     Включено  0",377,17,331,30,15,Lilac,true);
+            app.TextAt(this,Text,24,15,348,40,26,Pale,true);
+            count=app.TextAt(this,"Установлено  0     ·     Включено  0",377,17,343,30,15,Lilac,true);
             count.TextAlign=ContentAlignment.MiddleRight;
-            exit=app.Btn(this,"",724,13,42,36,Ink,Close,"exit");
-            exit.Caption=true;exit.TabStop=false;exit.AccessibleName="Закрыть окно модов";
-            app.TextAt(this,"Устанавливайте только локальные моды RomFS для Orbitals 1.0.5 из доверенных источников.",
+            exit=app.DialogClose(this,"Закрыть окно модов",Close);
+            app.TextAt(this,"Выберите локальный мод RomFS для Orbitals 1.0.5 из доверенного источника.",
                        25,55,740,23,15,Muted);
-            app.TextAt(this,"Для игры по сети на обоих ПК должны быть включены одинаковые версии модов.",
+            app.TextAt(this,"Перед игрой по сети включите одинаковые версии модов на обоих ПК.",
                        25,79,740,23,15,Gold);
             addFile=app.Btn(this,"Установить ZIP или PAK…",24,115,262,44,Ice,ChooseFile,"host");
             addFolder=app.Btn(this,"Установить из папки…",298,115,223,44,PanelColor,ChooseFolder);
@@ -70,18 +69,25 @@ internal sealed partial class OrbitalsPC {
                 AccessibleName="Установленные моды",Font=new Font("Segoe UI Semibold",15,GraphicsUnit.Pixel)};
             rows.DrawItem+=DrawRow;
             rows.SelectedIndexChanged+=delegate{UpdateButtons();};
+            rows.MouseMove+=delegate(object sender,MouseEventArgs e) {
+                int index=rows.IndexFromPoint(e.Location);
+                string text=index<0 || index>=rows.Items.Count?"":((Item)rows.Items[index]).name;
+                if(app.tips.GetToolTip(rows)!=text)app.tips.SetToolTip(rows,text);
+            };
+            rows.MouseLeave+=delegate{app.tips.SetToolTip(rows,"");};
             Controls.Add(rows);
-            empty=app.TextAt(this,"Моды пока не установлены.\nВыберите архив ZIP, файл PAK или папку с модом.",
+            empty=app.TextAt(this,"Модов пока нет.\nВыберите архив ZIP, файл PAK или папку с модом.",
                              24,209,740,200,16,Muted);
             empty.TextAlign=ContentAlignment.MiddleCenter;
             empty.BackColor=Footer;
             empty.BringToFront();
-            notice=app.TextAt(this,Hint,25,413,738,48,15,Muted);
+            notice=app.TextAt(this,Hint,25,418,738,48,15,Muted);
             notice.TextAlign=ContentAlignment.MiddleLeft;
             notice.AutoEllipsis=true;
-            toggle=app.Btn(this,"Включить",24,476,190,43,PanelColor,Toggle);
-            remove=app.Btn(this,"Удалить…",226,476,156,43,PanelColor,RemoveSelected);
-            done=app.Btn(this,"Готово",600,476,164,43,PanelColor,Close);
+            var bar=DialogBar(this);
+            toggle=app.Btn(bar,"Включить",23,11,190,42,PanelColor,Toggle);
+            remove=app.Btn(bar,"Удалить…",225,11,156,42,H(0x482039),RemoveSelected);
+            done=app.Btn(bar,"Готово",599,11,164,42,Ice,Close);
             CancelButton=done;
             ActiveControl=addFile;
             UpdateButtons();
@@ -92,7 +98,6 @@ internal sealed partial class OrbitalsPC {
         protected override void OnPaint(PaintEventArgs e) {
             base.OnPaint(e);
             using(var pen=new Pen(Edge))e.Graphics.DrawRectangle(pen,0,0,Width-1,Height-1);
-            Fill(e.Graphics,Edge,1,462,Width-2,1);
         }
         static string SizeText(long bytes) {
             if(bytes<1024)return bytes+" Б";
@@ -119,6 +124,8 @@ internal sealed partial class OrbitalsPC {
         void UpdateButtons() {
             var choice=Selected;
             toggle.Text=choice!=null && choice.enabled==true?"Отключить":"Включить";
+            toggle.AccessibleDescription=choice==null?"Выберите мод в списке.":choice.name;
+            remove.AccessibleDescription=choice==null?"Выберите мод в списке.":"Удалить установленную копию «"+choice.name+"».";
             toggle.Enabled=remove.Enabled=!pending && choice!=null;
             addFile.Enabled=addFolder.Enabled=folder.Enabled=done.Enabled=exit.Enabled=!pending;
             rows.Enabled=!pending;

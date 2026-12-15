@@ -22,6 +22,15 @@ internal sealed partial class OrbitalsPC {
     readonly Bitmap[] portraits=new Bitmap[10];
     const int PortraitLeft=0, PortraitTop=0;
     Timer stars;
+    enum Spell { None,Comet,Constellation,Heart }
+    Spell spell;
+    int spellFrame,starPhase,cometDelay=20;
+    Point spellPoint;
+    bool battery;
+    const int MagicStep=90;
+    // Exclude the title, border, grimoire and all launcher controls.
+    static readonly Rectangle SkyArea=new Rectangle(2,122,Split-4,BottomY-124);
+    static readonly Rectangle FirstStar=new Rectangle(119,140,36,37),SecondStar=new Rectangle(329,173,42,45);
     SoundPlayer purr;
     MemoryStream sound;
     Cursor wand;
@@ -200,7 +209,7 @@ internal sealed partial class OrbitalsPC {
         if(a[1]=="different")hint.Text=msg;
         if(a[1]=="conflict")hint.Text="Связь остановлена до запуска игры. Сравните версии в журнале и обновите отстающий компьютер.";
         else if(a[1]=="ok" && !answer.Visible && !copy.Visible && !submit.Visible)
-            hint.Text="Дождитесь кода комнаты. Перед запуском игры сверьте шесть цифр с напарником.";
+            hint.Text="Версии совпадают. Сейчас появятся шесть цифр для сверки с напарником.";
     }
 
     static int SkyTheme(DateTime now){
@@ -226,18 +235,134 @@ internal sealed partial class OrbitalsPC {
         lastMode=ReadAtelier(ModeFile);
         skyTheme=atmosphere?SkyTheme(DateTime.Now):0;
         // Render each planet palette once on first use, then reuse it.
-        stars=new Timer {Interval=360};
+        stars=new Timer {Interval=MagicStep*4};
         stars.Tick+=delegate{
             if(!EffectsActive()){SyncAtmosphere();return;}
-            glow=(glow+1)%12;
-            if(catTicks>0 && --catTicks==0)Invalidate(new Rectangle(0,112,Split,48));
-            if(glow==0)UpdateSky();
-            Invalidate(new Rectangle(119,140,36,37));
-            Invalidate(new Rectangle(329,173,42,45));
+            AdvanceMagic(stars.Interval/MagicStep);
         };
         Activated+=delegate{SyncAtmosphere();};
         Deactivate+=delegate{StopEffects();};
         Resize+=delegate{SyncAtmosphere();};
+        VisibleChanged+=delegate{SyncAtmosphere();};
+    }
+
+    // Keep a single timer. Only the small active sprite gets a faster refresh.
+    void MagicInterval(){
+        stars.Interval=MagicStep*(spell==Spell.None?4:battery || working?2:1);
+    }
+    Rectangle SpellBounds(){
+        if(spell==Spell.None)return Rectangle.Empty;
+        if(spell==Spell.Comet)return new Rectangle(96,122,226,66);
+        if(spell==Spell.Heart)return new Rectangle(209,338,68,88);
+        return Rectangle.Intersect(SkyArea,new Rectangle(spellPoint.X-44,spellPoint.Y-44,88,88));
+    }
+    void BeginSpell(Spell next,Point point){
+        if(spell!=Spell.None)Invalidate(SpellBounds());
+        spell=next;spellPoint=point;spellFrame=0;
+        if(spell!=Spell.None)Invalidate(SpellBounds());
+        MagicInterval();
+    }
+    void AdvanceMagic(int steps){
+        starPhase+=steps;
+        if(starPhase>=4){
+            starPhase-=4;
+            glow=(glow+1)%12;
+            if(catTicks>0 && --catTicks==0)Invalidate(new Rectangle(0,112,Split,48));
+            if(glow==0 && !preview) {
+                UpdateSky();
+                battery=SystemInformation.PowerStatus.PowerLineStatus==PowerLineStatus.Offline;
+            }
+            Invalidate(FirstStar);Invalidate(SecondStar);
+        }
+        if(spell!=Spell.None){
+            spellFrame+=steps;
+            if(spellFrame>=(spell==Spell.Comet?28:spell==Spell.Heart?21:17) ||
+               (spell==Spell.Comet && (working || battery)))BeginSpell(Spell.None,Point.Empty);
+            else Invalidate(SpellBounds());
+        } else if(!working && !battery && catTicks==0 && (cometDelay-=steps)<=0) {
+            cometDelay=232;
+            BeginSpell(Spell.Comet,Point.Empty);
+        }
+    }
+
+    // Hand-drawn cells on the same 197 × 259 grid as WitchPixels.
+    static void Glint(Graphics g,int x,int y,int r,Color color){
+        if(r<0)return;
+        if(r>0){
+            Fill(g,color,x-r,y,2*r+1,1);
+            Fill(g,color,x,y-r,1,2*r+1);
+            if(r>=3)Fill(g,color,x-1,y-1,3,3);
+        }
+        Fill(g,r==0?color:Pale,x,y,1,1);
+    }
+    static void Comet(Graphics g,int t){
+        // The streak lands exactly on a star in the night plate.
+        int x=143-4*Math.Min(t,22),y=64+Math.Min(t,22);
+        int tail=Math.Min(19,Math.Min(3+t*4,(27-t)*4));
+        for(int i=1;i<tail;i++) {
+            if(i>12 && (i+t)%3==0)continue;
+            Fill(g,i<5?Gold:i<10?Blush:Lilac,x+i,y-i/4,1,1);
+            if(i<7)Fill(g,i<3?Pale:Ice,x+i,y-i/4+1,1,1);
+        }
+        if(t>3 && t<23) {
+            Glint(g,x+10,y+1,0,Blush);
+            Glint(g,x+15,y-6,0,Lilac);
+        }
+        Glint(g,x,y,t<22?Math.Min(t+1,2):27-t,Gold);
+    }
+    static readonly Point[] Ears={
+        new Point(-12,-9),new Point(-4,-5),new Point(4,-5),new Point(12,-9),
+        new Point(12,3),new Point(6,8),new Point(-6,8),new Point(-12,3)
+    };
+    static void Constellation(Graphics g,Point at,int t){
+        int x=at.X/2,y=at.Y/2;
+        if(t<4)Glint(g,x,y,3-t,Gold);
+        int span=Math.Min(6,t+1)+Math.Max(0,t-12);
+        for(int i=0;i<Ears.Length;i++){
+            Point a=Ears[i],b=Ears[(i+1)%Ears.Length];
+            int sx=x+a.X*span/6,sy=y+a.Y*span/6;
+            if(t>=3 && t<=12) {
+                int dx=x+b.X*span/6-sx,dy=y+b.Y*span/6-sy;
+                int n=Math.Max(Math.Abs(dx),Math.Abs(dy));
+                for(int u=2;u<n-1;u+=2)Fill(g,Lilac,sx+dx*u/n,sy+dy*u/n,1,1);
+            }
+            int ray=t<3?0:t<13?((t+i)%5==0?2:1):15-t+(i%2);
+            Glint(g,sx,sy,ray,i%3==0?Gold:Blush);
+        }
+        if(t>=5 && t<=12) {
+            Fill(g,Gold,x-5,y,2,2);
+            Fill(g,Gold,x+4,y+(t==9?1:0),2,t==9?1:2);
+            Fill(g,Ice,x,y+2,1,1);
+        }
+    }
+    static void Heart(Graphics g,int t){
+        int x=122+(t<9?-t/3:(t-9)/2-3),y=204-t;
+        if(t<3 || t>=17)Glint(g,x,y,t<3?t+1:20-t,Blush);
+        else {
+            BitmapGlyph(g,".###...###./#####.#####/###########/###########/.#########./..#######../...#####.../....###..../.....#.....",x,y,1,H(0x581650));
+            BitmapGlyph(g,".##...##./####.####/#########/.#######./..#####../...###.../....#....",x,y,1,Ice);
+            Fill(g,Pale,x-3,y-2,2,1);
+            Fill(g,Blush,x-3,y-1,1,1);
+        }
+        Glint(g,x-9,y+3,2-Math.Abs(t-7)/3,Gold);
+        Glint(g,x+8,y-4,2-Math.Abs(t-13)/3,Lilac);
+    }
+    void DrawMagic(Graphics g){
+        if(spell==Spell.None)return;
+        var saved=g.Save();
+        try {
+            g.SetClip(SpellBounds(),System.Drawing.Drawing2D.CombineMode.Intersect);
+            g.ScaleTransform(2,2);
+            if(spell==Spell.Comet)Comet(g,spellFrame);
+            else if(spell==Spell.Heart)Heart(g,spellFrame);
+            else Constellation(g,spellPoint,spellFrame);
+        } finally {g.Restore(saved);}
+    }
+    void SkyClick(Point p){
+        if(!SkyArea.Contains(p) || CatAt(p) || !EffectsActive())return;
+        UpdateAtelier(false);
+        if(!stars.Enabled)SyncAtmosphere();
+        if(stars.Enabled)BeginSpell(Spell.Constellation,p);
     }
     void UpdateSky(){
         int key=atmosphere?SkyTheme(DateTime.Now):0;
@@ -271,10 +396,14 @@ internal sealed partial class OrbitalsPC {
     void DrawPortrait(Graphics g){
         int state=Pose();
         var portrait=portraits[state] ?? (portraits[state]=WitchPixels.Draw(state));
-        g.DrawImageUnscaled(portrait,PortraitLeft,PortraitTop);
+        // Explicit pixel bounds keep the cat and its hit area aligned even
+        // if the backing bitmap and the display report different DPIs.
+        g.DrawImage(portrait,new Rectangle(PortraitLeft,PortraitTop,portrait.Width,portrait.Height),
+                    0,0,portrait.Width,portrait.Height,GraphicsUnit.Pixel);
         if(stars!=null && stars.Enabled){
             Star(g,136,157,4+Math.Abs(glow-6),Pale);
             Star(g,350,196,8-Math.Abs(glow-6),Gold);
+            DrawMagic(g);
         }
         if(catTicks>0){
             Tile(g,Edge,77,118,240,35,6);Tile(g,Footer,78,119,238,33,5);
@@ -304,10 +433,16 @@ internal sealed partial class OrbitalsPC {
         if(stars==null)return;
         if(!EffectsActive()){StopEffects();return;}
         UpdateSky();
+        battery=SystemInformation.PowerStatus.PowerLineStatus==PowerLineStatus.Offline;
+        MagicInterval();
         stars.Start();
     }
     void StopEffects(){
-        if(stars!=null)stars.Stop();
+        if(stars!=null && stars.Enabled){
+            stars.Stop();
+            BeginSpell(Spell.None,Point.Empty);
+            Invalidate(FirstStar);Invalidate(SecondStar);
+        }
         if(catTicks>0){
             catTicks=0;
             if(purr!=null)purr.Stop();
@@ -328,6 +463,7 @@ internal sealed partial class OrbitalsPC {
         SyncAtmosphere();
         if(!stars.Enabled)return;
         catTicks=7;
+        BeginSpell(Spell.Heart,e.Location);
         Invalidate(new Rectangle(0,112,Split,48));
         try{
             if(purr==null){sound=PurrClip();purr=new SoundPlayer(sound);}
@@ -424,6 +560,15 @@ internal sealed partial class OrbitalsPC {
             popup.AssignHandle(info.List);
         }
         protected override void WndProc(ref Message m) {
+            // The artwork is a caption for native drag/snap. Keep that handling
+            // intact and cast only when Windows returns without moving the form.
+            if(control==app && m.Msg==0xA1 && m.WParam==(IntPtr)2 && !app.preview && app.atmosphere && !app.inGame){
+                Point p=app.PointToClient(new Point(unchecked((int)m.LParam.ToInt64())));
+                Rectangle before=app.Bounds;
+                base.WndProc(ref m);
+                if(!app.IsDisposed && app.Bounds==before)app.SkyClick(p);
+                return;
+            }
             // WM_SETCURSOR is sent directly, bypassing WinForms message filters.
             // Include the draggable artwork, but never handle a foreign HWND.
             if(m.Msg==0x20 && m.WParam==Handle) {

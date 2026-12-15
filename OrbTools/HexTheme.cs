@@ -58,6 +58,9 @@ internal sealed partial class OrbitalsPC {
             case "web": cells="...#####.../..#..#..#../.#..#.#..#./#..#...#..#/###########/#..#...#..#/###########/#..#...#..#/.#..#.#..#./..#..#..#../...#####..."; break;
             case "direct": cells=".......####/.......#..#/.......####/......#..../.....#...../....#....../...#......./####......./#..#......./####......."; break;
             case "lan": cells="...#####.../...#...#.../...#####.../.....#...../.#########./.#.......#./####...####/#..#...#..#/####...####"; break;
+            case "copyreport": cells="...#######/...#.....#/#######..#/#..#..#..#/#..#..#..#/#..#######/#.....#.../#.....#.../#######..."; break;
+            case "done": cells=".........#/........##/.......##./......##../#....##.../##..##..../.####...../..##......"; break;
+            case "sound": cells="....#..#../...##...#./..###.#..#/#####..#.#/#####..#.#/..###.#..#/...##...#./....#..#.."; break;
             case "fps": cells=".......##./.......##./....##.##./....##.##./.##.##.##./.##.##.##./.##.##.##./........../##########"; break;
             case "shaders": cells=".....#...../....#.#..#./...#...#.../..#.....#../.#########./..#..#..#../...#.#.#.../...#.#.#.../....#.#..../.....#....."; break;
             case "folder": cells=".####....../#....#####./#.........#/###########/#.........#/#.........#/#.........#/#.........#/.#########."; break;
@@ -128,6 +131,10 @@ internal sealed partial class OrbitalsPC {
             if(Focused && ShowFocusCues)
                 ControlPaint.DrawFocusRectangle(g,new Rectangle(5,dy+5,w-10,h-10),Pale,PanelColor);
         }
+        protected override void OnMouseCaptureChanged(EventArgs e) {
+            base.OnMouseCaptureChanged(e);
+            if(!Capture && held){held=false;Invalidate();}
+        }
         protected override void OnPaint(PaintEventArgs e) {
             var g=e.Graphics; int w=Width,h=Height,dy=Enabled && held?2:0;
             Fill(g,Parent.BackColor,0,0,Width,Height);
@@ -193,10 +200,19 @@ internal sealed partial class OrbitalsPC {
             int xx=(w-tw-pad)/2;
             if(symbol) Mark(g,Glyph,xx+11,h/2-1+dy,accent);
             TextRenderer.DrawText(g,Text,Font,new Rectangle(xx+pad,dy-1,tw+3,h),fg,Mid|TextFormatFlags.Left);
-            if(Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g,new Rectangle(5,5,w-10,h-11),fg,BackColor);
+            if(Enabled && Focused && ShowFocusCues) {
+                var rim=BackColor==Ice||BackColor==Gold?Ink:Gold;
+                foreach(int sx in new[]{5,w-11})foreach(int sy in new[]{5,h-8}){
+                    Fill(g,rim,sx,sy,6,2);
+                    Fill(g,rim,sx==5?5:w-7,sy==5?5:h-12,2,6);
+                }
+            }
         }
     }
     sealed class ThemeCheck : CheckBox {
+        bool highlighted;
+        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);highlighted=true;Invalidate();}
+        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);highlighted=false;Invalidate();}
         internal ThemeCheck() {
             Cursor=Cursors.Hand;
             SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
@@ -204,7 +220,7 @@ internal sealed partial class OrbitalsPC {
         protected override void OnPaint(PaintEventArgs e) {
             var g=e.Graphics;
             g.Clear(BackColor);
-            Color mark=Enabled?Lilac:InactiveInk;
+            Color mark=!Enabled?InactiveInk:highlighted || (Focused && ShowFocusCues)?Blush:Lilac;
             int y=(Height-18)/2;
             Tile(g,mark,1,y,18,18,2);
             if(Checked)BitmapGlyph(g,"......#/.....#./#...#../.#.#.../..#....",10,y+9,2,Ink);
@@ -228,6 +244,7 @@ internal sealed partial class OrbitalsPC {
             var g=e.Graphics;Fill(g,Ink,0,0,Width,Height);
             Tile(g,Checked?Ice:hover?Lilac:Edge,0,0,Width,Height,6);
             Tile(g,Checked?H(0x411e3a):hover?PanelColor:H(0x1d172e),1,1,Width-2,Height-2,5);
+            if(Checked)Fill(g,Ice,Width/2-13,Height-3,26,2);
             var col=Checked?Blush:hover?Pale:Muted;
             int tw=TextRenderer.MeasureText(g,Text,Font,new Size(2000,200),TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix).Width;
             int pad=String.IsNullOrEmpty(Glyph)?0:34;
@@ -509,7 +526,20 @@ internal sealed partial class OrbitalsPC {
             BorderStyle=BorderStyle.None,ScrollBars=ScrollBars.Vertical,WordWrap=true,
             Bounds=new Rectangle(10,9,AreaW-19,141),Font=new Font("Segoe UI",14,GraphicsUnit.Pixel) };
         busy.Controls.Add(output);
-        busy.Paint+=delegate(object sender,PaintEventArgs e){Tile(e.Graphics,PanelColor,0,0,AreaW,(showSetupLog || (action=="fps" && !working))?262:160,6);};
+        output.AccessibleName="Журнал текущей операции";
+        busy.Paint+=delegate(object sender,PaintEventArgs e){
+            var g=e.Graphics;
+            Tile(g,PanelColor,0,0,AreaW,output.Height>150?262:160,6);
+            if(output.Visible && output.Top>30){
+                Mark(g,"guide",25,22,Lilac);
+                string name=action=="install"?"Журнал установки":action=="prepare"?"Журнал шейдеров":
+                    action=="fps"?"Замеры FPS":roomDetails?"Журнал комнаты":
+                    action=="check" || action=="repair" || action=="backup" || action=="restore"?"Журнал операции":"Журнал сеанса";
+                TextRenderer.DrawText(g,name,Font,new Rectangle(46,5,270,33),Pale,Mid);
+                TextRenderer.DrawText(g,"Ctrl+Shift+C",output.Font,new Rectangle(310,5,130,33),Muted,Mid|TextFormatFlags.Right);
+                Fill(g,Edge,14,42,AreaW-28,1);
+            }
+        };
         bar=new ProgressBar {Bounds=new Rectangle(0,163,AreaW,4),Style=ProgressBarStyle.Marquee};
         busy.Controls.Add(bar);
         pair=TextAt(busy,"",0,180,136,51,33,Gold,true);
@@ -549,6 +579,7 @@ internal sealed partial class OrbitalsPC {
         BuildLibrary();
         BuildHub();
         BuildRoomScreens();
+        BuildReportTools();
     }
     void SetLevelEntry(bool available) {
         localPlay.Width=available?222:AreaW;
@@ -632,6 +663,16 @@ internal sealed partial class OrbitalsPC {
         resolution.Visible=!light;
         lightResolution.Visible=light;
     }
+    void OptionNote(Control page,int top,int height,string glyph,string label,string note) {
+        var card=new Panel{Bounds=new Rectangle(0,top,AreaW,height),BackColor=Footer};
+        page.Controls.Add(card);
+        card.Paint+=delegate(object sender,PaintEventArgs e) {
+            var g=e.Graphics;g.Clear(Ink);Tile(g,Footer,0,0,card.Width,card.Height,6);
+            Mark(g,glyph,27,25,Lilac);
+        };
+        TextAt(card,label,48,11,AreaW-62,26,16,Pale,true).BackColor=Footer;
+        TextAt(card,note,16,43,AreaW-32,height-48,15,Muted).BackColor=Footer;
+    }
     void BuildOptions() {
         options=new Panel {Bounds=new Rectangle(AreaX,98,AreaW,404),BackColor=Ink,Visible=false};
         Controls.Add(options);
@@ -669,16 +710,22 @@ internal sealed partial class OrbitalsPC {
         lang=Choice(systemPage,"Язык игры",0,col,"Русский","English","日本語","Français","Deutsch","Italiano","Español","Español (Latinoamérica)","Português","한국어","简体中文","繁體中文","English (UK)","Français (Canada)","Nederlands");
         atmosphereCheck=new ThemeCheck {Text="Атмосфера ателье",Bounds=new Rectangle(3,62,440,40),ForeColor=Pale,BackColor=Ink,Cursor=Cursors.Hand,FlatStyle=FlatStyle.Flat};
         systemPage.Controls.Add(atmosphereCheck);
-        TextAt(systemPage,"Освещение по времени суток, сезонные украшения, звёзды, волшебный курсор и мурчание кота. Во время игры эффекты отключаются автоматически.",0,104,AreaW,89,15,Muted);
+        OptionNote(systemPage,125,133,"shaders","Магия ателье",
+            "Нажмите на небо, чтобы зажечь созвездие. Нажмите на кота, чтобы он замурчал. Во время игры эффекты приостанавливаются.");
         Btn(controlPage,"Проверить геймпад   ·   F8",0,121,AreaW,47,PanelColor,ShowAtelierPadTest,"offline");
         TextAt(soundPage,"Громкость игры",0,10,164,30,15,Muted,true).TextAlign=ContentAlignment.MiddleLeft;
         volume=new PadSlider(100,1,5) {Bounds=new Rectangle(166,9,228,33),AccessibleName="Громкость"};
         soundPage.Controls.Add(volume);
         volumeValue=TextAt(soundPage,"",396,10,60,30,15,Pale,true);
-        TextAt(soundPage,"Громкость применяется к Orbitals. Звуки ателье можно выключить на вкладке «Система».",0,64,AreaW,70,15,Muted);
+        var mute=Btn(soundPage,"Без звука",0,66,AreaW,45,PanelColor,ToggleGameMute,"sound");
+        volume.ValueChanged+=delegate{mute.Text=volume.Value==0?"Вернуть звук":"Без звука";};
+        soundPage.VisibleChanged+=delegate{if(soundPage.Visible)mute.Text=volume.Value==0?"Вернуть звук":"Без звука";};
+        OptionNote(soundPage,134,124,"gear","Звук в игре",
+            "Меняется только громкость Orbitals. Чтобы отключить звуки ателье вместе с эффектами, откройте «Система» и снимите флажок «Атмосфера ателье».");
         volumeValue.TextAlign=ContentAlignment.MiddleRight;
         volume.ValueChanged+=delegate{volumeValue.Text=volume.Value+" %";};
-        TextAt(controlPage,"Для игры по сети оставьте клавиатуру у игрока 1. В режиме «Авто» значки зависят от подключённого геймпада.",0,210,AreaW,65,14,Muted);
+        OptionNote(controlPage,183,93,"offline","Игра по сети",
+            "Оставьте клавиатуру у игрока 1. В режиме «Авто» значки кнопок подстроятся под ваш геймпад.");
         videoTab.CheckedChanged+=delegate{videoPage.Visible=videoTab.Checked;};
         inputTab.CheckedChanged+=delegate{controlPage.Visible=inputTab.Checked;};
         soundTab.CheckedChanged+=delegate{soundPage.Visible=soundTab.Checked;};
@@ -872,6 +919,11 @@ internal sealed partial class OrbitalsPC {
                 "Нет отклика. Для Xbox попробуйте XInput.";
         } catch(DllNotFoundException){return "На этом ПК нет XInput 1.4.";}
         catch(EntryPointNotFoundException){return "Версия XInput не поддерживается.";}
+    }
+    int lastAudibleVolume=75;
+    void ToggleGameMute() {
+        if(volume.Value==0)volume.Value=lastAudibleVolume;
+        else {lastAudibleVolume=volume.Value;volume.Value=0;}
     }
     void OpenOptions() {
         if(working) return;

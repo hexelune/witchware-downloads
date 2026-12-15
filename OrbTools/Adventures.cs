@@ -487,6 +487,21 @@ internal sealed partial class OrbitalsPC {
         }
     }
 
+    // Keep the action row on the same baseline in the secondary windows.
+    static Panel DialogBar(Form dialog) {
+        var bar=new Panel {Bounds=new Rectangle(1,dialog.ClientSize.Height-65,dialog.ClientSize.Width-2,64),
+                           BackColor=Footer};
+        dialog.Controls.Add(bar);
+        return bar;
+    }
+    Key DialogClose(Form dialog,string description,Action close) {
+        var x=Btn(dialog,"",dialog.ClientSize.Width-54,12,42,36,Ink,close,"exit");
+        x.Caption=true;
+        x.TabStop=false;
+        x.AccessibleName=description;
+        return x;
+    }
+
     sealed class AdventureBook : Form {
         readonly OrbitalsPC app;
         readonly ListBox rows;
@@ -505,8 +520,7 @@ internal sealed partial class OrbitalsPC {
             ClientSize=new Size(810,574);
             BackColor=Ink;
             app.TextAt(this,"История приключений",27,15,630,42,26,Pale,true);
-            var x=app.Btn(this,"",756,12,42,36,Ink,Close,"exit");
-            x.Caption=true;x.TabStop=false;x.AccessibleName="Закрыть историю";
+            app.DialogClose(this,"Закрыть историю",Close);
             var entries=app.adventures;
             total=Counter(28,"Время в игре",Gold);
             count=Counter(284,"Сеансов",Lilac);
@@ -525,8 +539,7 @@ internal sealed partial class OrbitalsPC {
             comparison=app.TextAt(detail,"",19,171,458,42,14,Ice);
             note=app.TextAt(detail,"",19,222,456,74,16,Pale);
             app.TextAt(detail,"В замер могут попасть меню, паузы и загрузки.",19,300,451,24,14,Muted);
-            var bar=new Panel{Bounds=new Rectangle(1,509,808,64),BackColor=Footer};
-            Controls.Add(bar);
+            var bar=DialogBar(this);
             privacy=app.TextAt(bar,"",27,10,434,44,14,Muted);
             privacy.TextAlign=ContentAlignment.MiddleLeft;
             clear=app.Btn(bar,"Очистить",474,11,162,42,H(0x482039),AskClear);
@@ -541,7 +554,7 @@ internal sealed partial class OrbitalsPC {
             question=new Panel{Bounds=empty.Bounds,BackColor=Footer,Visible=false};
             Controls.Add(question);
             app.TextAt(question,"Очистить историю сеансов?",68,38,620,48,23,Pale,true);
-            app.TextAt(question,"Все записи в этой истории исчезнут. Счётчики сеансов и времени\nв игре обнулятся. Отменить очистку нельзя.",
+            app.TextAt(question,"Все записи исчезнут. Счётчики сеансов и времени в игре\nобнулятся. Отменить очистку нельзя.",
                 69,99,625,64,17,Pale);
             app.TextAt(question,"Сохранения, настройки и журналы игры останутся на месте.",
                 69,171,625,46,16,Gold,true);
@@ -594,7 +607,7 @@ internal sealed partial class OrbitalsPC {
             if(ok)rows.Items.Clear();
             CancelClear();
             privacy.Text=ok?"История очищена. Сохранения на месте.":
-                "Очистка не выполнена. Закройте игру и проверьте доступ к истории.";
+                "Не удалось очистить историю. Закройте игру и проверьте доступ к файлу.";
         }
         protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
             if(asking && keyData==Keys.Escape){CancelClear();return true;}
