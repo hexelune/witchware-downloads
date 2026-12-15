@@ -131,20 +131,45 @@ internal sealed partial class OrbitalsPC {
         installNup.TextChanged+=delegate{ShowChoiceStatus();};
         installDir.TextChanged+=delegate{ShowChoiceStatus();};
     }
+    const int InstallSpaceGiB=35;
+    static void CheckInstallSpace(string drive,long bytes) {
+        const long gib=1024L*1024*1024;
+        if(bytes>=InstallSpaceGiB*gib)return;
+        // Round down so a volume just below the minimum never reads as sufficient.
+        string free=(Math.Floor(bytes*10d/gib)/10).ToString("0.0",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
+        throw new IOException("На диске "+drive+" свободно "+free+" ГиБ. Нужно "+InstallSpaceGiB+
+            " ГиБ. Освободите место или выберите другой диск.");
+    }
+    static bool SameInstallFolder(string text) {
+        try {
+            string value=text.Trim().Trim('"');
+            return Path.IsPathRooted(value) && At(value,Root) && HasInstall(Root);
+        } catch(Exception e) {
+            if(e is ArgumentException || e is IOException || e is NotSupportedException || e is UnauthorizedAccessException)return false;
+            throw;
+        }
+    }
     void ShowChoiceStatus() {
         installButton.Enabled=installNup.Text.Trim().Length>0 && installDir.Text.Trim().Length>0;
         installNote.ForeColor=Muted;
-        installNote.Text="Понадобится около 35 ГБ и доступ в интернет.\nИсходный файл останется на месте. На рабочем столе появится ярлык WitchWare.";
+        installNote.Text=!preview && SameInstallFolder(installDir.Text)
+            ? "Продолжу в этой папке. Для новой установки выберите другую пустую папку. Старые файлы останутся на месте."
+            : "Установка без интернета. Нужно "+InstallSpaceGiB+" ГиБ на диске NTFS.\nИсходный файл останется на месте. На рабочем столе появится ярлык WitchWare.";
     }
     void ShowInstallChoices() {
-        bool fixedFolder=!preview && HasInstall(Root);
-        installDir.ReadOnly=fixedFolder;
-        chooseDir.Enabled=!fixedFolder;
-        if(fixedFolder)installDir.Text=Root.TrimEnd('\\');
+        bool existing=!preview && HasInstall(Root);
+        installDir.ReadOnly=false;
+        chooseDir.Enabled=true;
+        if(existing && String.IsNullOrWhiteSpace(installDir.Text))installDir.Text=Root.TrimEnd('\\');
+        if(!preview && String.IsNullOrWhiteSpace(installNup.Text) && !String.IsNullOrEmpty(pendingSource) &&
+           File.Exists(pendingSource))installNup.Text=pendingSource;
         ShowChoiceStatus();
-        if(fixedFolder)installNote.Text="Установка продолжится в этой папке. Исходный файл останется на месте.";
-        else if(!preview && SavedFolder(GameId)!="")
+        if(!existing && !preview && installDir.Text.Length==0 && SavedFolder(GameId)!="")
             installNote.Text="Старая папка недоступна. Подключите диск или нажмите «Найти игру» и укажите папку с OrbTools и Liftoff-Dev.";
+    }
+    static string InstallDestination(string text,string source) {
+        string selected=LocalPath(text,true);
+        return At(selected,Root) && HasInstall(Root) ? selected : NewFolder(selected,source,true);
     }
     static string ValidateNup(string text) {
         string p=LocalPath(text,false);
@@ -172,8 +197,7 @@ internal sealed partial class OrbitalsPC {
               (Path.GetFileName(path)==".witchware-atelier.txt" || Path.GetFileName(path)==Release.DirectoryName))continue;
             throw new IOException("В этой папке есть другие файлы. Выберите пустую папку или создайте новую.");
         }
-        if(install && new DriveInfo(Path.GetPathRoot(dest)).AvailableFreeSpace<35L*1024*1024*1024)
-            throw new IOException("Для первой установки выберите диск с 35 ГБ свободного места.");
+        if(install)CheckInstallSpace(dest.Substring(0,2),new DriveInfo(Path.GetPathRoot(dest)).AvailableFreeSpace);
         Directory.CreateDirectory(dest);
         CheckRecoveryPath(dest);
         string test=Path.Combine(dest,".witchware-write-"+Guid.NewGuid().ToString("N"));
@@ -185,8 +209,11 @@ internal sealed partial class OrbitalsPC {
         try {
             string source=ValidateNup(installNup.Text);
             if(!EnsureActivation(false))return;
-            string dest=HasInstall(Root)?LocalPath(Root,true):NewFolder(installDir.Text,source,true);
+            string dest=InstallDestination(installDir.Text,source);
+            bool switched=!At(dest,Root);
             ActivateFolder(dest);
+            // The old folder keeps its own checkpoint. Never resume its job under a new root.
+            if(switched)pendingSource=null;
             try {EnsureShortcut();shortcutWarning=false;}catch {shortcutWarning=true;}
             Run("install",null,source);
         } catch(Exception e) {

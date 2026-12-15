@@ -67,11 +67,10 @@ internal sealed partial class OrbitalsPC {
         };
         busy.Controls.Add(setupProgress);
         setupJournal=Btn(busy,"Журнал",0,283,248,45,PanelColor,ToggleSetupLog,"guide");
-        setupChoice=Btn(busy,"Другой файл",132,283,150,45,PanelColor,delegate {
+        setupChoice=Btn(busy,"Изменить",132,283,150,45,PanelColor,delegate {
             if(working)return;
             if(CanService()){ShowService();return;}
-            string other=PickSource();
-            if(other!=null)Run("install",null,other);
+            InstallPage();
         });
         setupChoice.Visible=false;
         setupJournal.Visible=false;
@@ -80,7 +79,7 @@ internal sealed partial class OrbitalsPC {
     void ShowRetryOptions() {
         setupJournal.Width=124;
         setupJournal.Text="Журнал";
-        setupChoice.Text=CanService()?"Сервис":"Другой файл";
+        setupChoice.Text=CanService()?"Сервис":"Изменить";
         setupChoice.Visible=true;
         back.SetBounds(290,283,166,45);
     }
@@ -200,11 +199,17 @@ internal sealed partial class OrbitalsPC {
         }
         readonly System.Collections.Generic.Queue<Sample> samples=new System.Collections.Generic.Queue<Sample>();
         double lastAdvance,lastSample;
-        void Observe(double now,bool reset,long done,long total) {
-            if(reset || now-lastAdvance>30)samples.Clear();
-            if(reset || done!=Done)lastAdvance=now;
+        void Observe(double now,string key,int value,long done,long total) {
+            bool reset=phase!=key || total!=Total || done<Done;
+            if(!reset && done==Done && value==percent)return;
+            // The compiler reports batches of ten. A cached burst can advance
+            // hundreds of files in a second. Treat its end as a fresh baseline.
+            bool compile=key=="compile";
+            if(reset || now-lastAdvance>(compile?90:30) || (compile && now-lastAdvance<1))
+                samples.Clear();
+            lastAdvance=now;
             if(total<=0)return;
-            while(samples.Count>0 && now-samples.Peek().At>90)samples.Dequeue();
+            while(samples.Count>0 && now-samples.Peek().At>(compile?180:90))samples.Dequeue();
             if(samples.Count==0 || now-lastSample>=1) {
                 samples.Enqueue(new Sample(now,done));
                 lastSample=now;
@@ -240,6 +245,7 @@ internal sealed partial class OrbitalsPC {
             DoubleBuffered=true;
             AccessibleRole=AccessibleRole.ProgressBar;
             timer.Tick+=delegate {
+                UpdateWait(clock.Elapsed.TotalSeconds);
                 if(Visible)Invalidate();
                 if(Total>0 && EstimateChanged!=null)EstimateChanged();
             };
@@ -259,6 +265,7 @@ internal sealed partial class OrbitalsPC {
         }
         internal void Cancelling() {
             stopping=true;
+            UpdateWait(clock.Elapsed.TotalSeconds);
             Invalidate();
         }
         internal void Finish(bool ok,bool stopped,bool onHold=false) {
@@ -268,6 +275,7 @@ internal sealed partial class OrbitalsPC {
             success=ok;
             cancelled=stopped;
             paused=onHold;
+            waitNote="";
             AccessibleName=ok?"Готово":(paused?"На паузе":stopped?"Отменено":"Ошибка")+" · "+caption;
             Invalidate();
         }
@@ -297,14 +305,36 @@ internal sealed partial class OrbitalsPC {
                 case "shader_verify":current=5;text="Проверка кэша";reason="Проверяю сохранённые шейдеры перед запуском.";break;
                 default:return;
             }
-            Observe(clock.Elapsed.TotalSeconds,phase!=key || total!=Total || done<Done,done,total);
+            double now=clock.Elapsed.TotalSeconds;
+            Observe(now,key,value,done,total);
             Measure(key,value,done,total);
             phase=key; step=current; caption=text; explanation=reason;
             percent=value; Done=done; Total=total;
             int interval=percent<0?100:1000;
             if(timer.Interval!=interval)timer.Interval=interval;
-            AccessibleName=(single?"Вся подготовка ":"Общий прогресс ")+OverallLabel+" · "+Stage()+" · "+caption+(value>=0?" · "+value+"%":"")+" · "+Summary();
+            waitNote=WaitNote(now);
+            DescribeProgress();
             Invalidate();
+        }
+        // A quiet compiler can still be working. Only report the age of
+        // the latest progress signal. Never cancel or restart an operation.
+        string waitNote="";
+        string WaitNote(double now) {
+            if(finished || stopping || phase==null)return "";
+            int minutes=(int)((now-lastAdvance)/60);
+            bool measured=percent>=0 && percent<100;
+            if(minutes<(measured?2:5))return "";
+            return (measured?"Счётчик без изменений ":"Нет новых данных ")+minutes+" мин. Подробности в журнале.";
+        }
+        void UpdateWait(double now) {
+            string note=WaitNote(now);
+            if(note==waitNote)return;
+            waitNote=note;
+            DescribeProgress();
+        }
+        void DescribeProgress() {
+            AccessibleName=(single?"Вся подготовка ":"Общий прогресс ")+OverallLabel+" · "+Stage()+" · "+caption+
+                (percent>=0?" · "+percent+"%":"")+" · "+Summary()+(waitNote==""?"":" · "+waitNote);
         }
         string Stage() {
             return single?(phase=="controls"?"ПЕРЕД ЗАПУСКОМ":"ШЕЙДЕРЫ"):"ЭТАП "+(step+1)+" ИЗ "+Steps.Length;
@@ -326,10 +356,14 @@ internal sealed partial class OrbitalsPC {
         }
         string Remaining(double now) {
             if(finished || stopping || Total<=0 || Done>=Total || phase=="components" ||
-               now-lastAdvance>30 || samples.Count<3)return "";
+               samples.Count<3)return "";
             var first=samples.Peek();
             double elapsed=lastAdvance-first.At;
             if(elapsed<15 || Done<=first.Count)return "";
+            // On slower PCs one batch can take over 30 s. Allow two
+            // measured batch intervals before hiding a stale estimate.
+            double stale=phase=="compile"?Math.Min(90,Math.Max(30,2*elapsed/(samples.Count-1))):30;
+            if(now-lastAdvance>stale)return "";
             double left=(Total-Done)*elapsed/(Done-first.Count);
             if(left>86400)return "";
             if(left<60)return "< 1 мин";
@@ -401,6 +435,11 @@ internal sealed partial class OrbitalsPC {
             }
             string eta=TimeLabel(),summary=Summary();
             int available=w-32;
+            if(waitNote!="") {
+                Write(g,summary,16,y+89,available,22,14,Pale);
+                Write(g,waitNote,16,y+110,available,21,14,Gold);
+                return;
+            }
             using(var font=new Font("Segoe UI",14,GraphicsUnit.Pixel)) {
                 int right=eta.Length==0?0:TextRenderer.MeasureText(g,eta,font,new Size(1000,30),Mid).Width+6;
                 int left=TextRenderer.MeasureText(g,summary,font,new Size(1000,30),Mid).Width+6;
