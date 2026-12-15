@@ -1,0 +1,261 @@
+# Experimental native LAN on Windows and Linux
+
+**[Open or find a lobby](LAN_LOBBIES.md)** in the World Wait launcher with **H** or **J**. The host waits for the other player and approves the pairing before both games launch.
+
+**Experimental game and cutscene wait** · [Pause the game clock during paired loads](LAN_WORLD_WAIT.md) with `--wait-world` on both PCs. Use this separately from the controls-only test below.
+
+**Optional loading test** · [Coordinate controls while both games load, collect reports and test another transition](LAN_TRANSITIONS.md). Start both launchers with `--sync-loads`. Ordinary LAN and offline launches keep their existing behavior.
+
+**For maintainers** · [How Play Local enters a network session, what the two PCs recorded, and why loading can finish at different times](NATIVE_LAN_INTEGRATION.md).
+
+Liftoff uses **SwitchRecomp by MZ Labs**. Each PC runs its own game and exchanges Unreal gameplay datagrams with one peer. Neither screen streaming nor controller forwarding is involved. LAN is off on ordinary startup.
+
+**Status** — The [earlier TCC build](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/67) reached Repair the Ship on a desktop and laptop over a home LAN. The GCC performance build reached the same level in two separate processes on one Windows laptop with isolated saves and loopback addresses. The host moved Maki and the client moved Omura. Both copies showed each movement. One offline instance also reached split-screen gameplay with two scripted controllers. The current GCC build also ran on two physical Windows PCs. The tester saw both characters move correctly on both screens, with [long stalls during play](#two-windows-pcs-on-the-dev-integration). Shared puzzles, progression and VPN play still need testing.
+
+**Split screen is expected.** [Orbitals uses it in online co-op](https://www.gaming.net/reviews/orbitals-review/). Both PCs show Maki on the left and Omura on the right during the opening gameplay. Each player controls one character.
+
+## What you need
+
+- Two x86-64 systems running Windows, Linux or SteamOS, with a working Vulkan installation and a copy of the game on each. Use a private LAN or a VPN network shared only with trusted players. Both sides need a runtime with native LAN support.
+- Linux and SteamOS need OpenSSL 3 (`libcrypto.so.3`) for LAN sessions. It is loaded when LAN starts.
+- Use the [upstream supported full-game build](../BUILDING.md) `d6efcc0a51c1c792e1a83d986077ce97` for hosting. The best first comparison uses this same build on both machines.
+- The 1.0.5 client seen during development has main build `84dc546cd0896d09582f02293c4edbce`, title ID `040004F027560000`. Its manifest and executable identify it as Global Friend's Pass. The upstream GUI rejects that build. It can run this branch's diagnostic in either role and attempt a client join. Normal invitation or session requirements may prevent joining. No entitlement checks are changed.
+- No ROM, extracted files, keys, shader captures or game DLLs belong in this repository. Each PC builds locally.
+- The portable shader translator needs `runtime/nvn/gfx/dmsh_abi.h` beside the installed tool tree. The launcher checks for it before starting the game. A missing header caused an all-black screen during an early test.
+
+## Start LAN co-op in Liftoff
+
+Set up the full Orbitals 1.0.5 build in Liftoff on both PCs. If you have time, prepare shaders on each PC before starting the session.
+
+1. Select **LAN CO-OP** on both PCs. Choose **Host** on one and **Join** on the other.
+2. Enter the other PC's private IPv4 address on each PC. The host can copy the generated session key and share it privately with the joining player.
+3. Wait for both title screens, then choose **Play Local** in each game. The lobby shows **Play Online** once it has connected. The host can start the game when both players are ready.
+
+Liftoff uses the selected save profile, graphics settings and shader cache. The key is passed to the game for this session, and the launcher removes the LAN overlay once the game closes.
+
+## Build on Windows
+
+Use a checkout containing this change on a writable NTFS drive. From its root, run the commands below in PowerShell. Provide the path to your own extracted folder containing `exefs\main`, `exefs\main.npdm` and `romfs`. The optional temporary paths keep compiler output on the same drive as the repository.
+
+```powershell
+$env:TEMP = (New-Item -ItemType Directory -Force -Path .\build\temp).FullName
+$env:TMP = $env:TEMP
+$env:TMPDIR = $env:TEMP
+$env:DOTNET_CLI_HOME = $env:TEMP
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\release\setup-windows.ps1 -GameData 'D:\Games\Orbitals\Extracted' -RebuildRuntime -RebuildCode -Jobs 4
+.\games\python\python.exe -B .\tests\native_lan\test_native_lan.py
+```
+
+Setup installs build tools locally and normally links game data to the installation. Keep the extracted directory in place. The [build guide](../BUILDING.md) covers other options. For a fresh build use both rebuild flags. When updating from `dev` at `26ed24c`, rebuild the runtime to include LAN. This change preserves the game-module contract, so a verified compatible game module can be reused with the same build settings. Earlier releases may require recompilation.
+
+### Verify the installed runtime on one PC
+
+Close the game first. The optional test loads the local recompiled SDK in diagnostic mode and runs a small loopback peer built from the transport test fixture. The runtime acts as host and then client. Each role must receive the expected reply. The test writes the normal runtime log. It does not launch a level or measure network gameplay.
+
+```powershell
+$env:ORBITALS_LAN_TEST_EXE = (Resolve-Path .\games\Orbitals\Orbitals.exe).Path
+try {
+    .\games\python\python.exe -B .\tests\native_lan\test_native_lan.py LinkTests.test_installed_sdk_against_fixture
+} finally {
+    Remove-Item Env:ORBITALS_LAN_TEST_EXE
+}
+```
+
+## Start the LAN launcher on Linux or SteamOS
+
+Build the Linux x64 runtime and game module using the [build guide](../BUILDING.md). Use the same game build as your peer and keep the `Orbitals` executable, `Orbitals_code.so` and `Orbitals_data` together. The terminal launcher accepts an explicit install path.
+
+```bash
+python3 -B tools/native_lan/launch.py join 10.0.0.10 --exe /path/to/Orbitals --check
+python3 -B tools/native_lan/launch.py join 10.0.0.10 --exe /path/to/Orbitals
+```
+
+Replace the example IP with your peer's private IPv4 address. Use `host` on the other system and give it your address. Run the first command on both systems to verify the SDK link. Use the second command for gameplay. The launcher prompts for the shared key in both modes. Use `python3 -B tools/native_lan/launch.py menu` for the default checkout installation.
+
+The LAN launcher uses the same verified .NET 10 and SPIR-V tools as the main launcher. It installs missing tools on first use. To supply your own tools, set `DOTNET_ROOT` and `NXSHADER_TOOLS` to their directories.
+
+## Native frame rate options
+
+Press **F** before choosing **1**, **4** or **5**. The selection lasts one launch. The same profiles are available as `--frames game`, `--frames 60`, `--frames fast` and `--frames smooth` on the menu, offline, host and join commands. The standard launcher starts with game settings. Connection checks and shader preparation ignore the selection.
+
+| Choice | What it changes |
+| --- | --- |
+| Game settings | Leaves the frame rate and scheduling to the port and your INI. |
+| Native 60 FPS target | Requests one vblank per frame and moves NVN translation to a separate thread, as in the port's experimental `ue_fps=60` mode. |
+| Native 60 FPS target + CPU and GPU timing options | Waits on the requested GPU fence, wakes the completion thread on submission and requests Vulkan mailbox presentation. It removes the extra pacing wait while keeping the 60 Hz emulated display. On supported hybrid Windows x64 CPUs it selects one logical processor on each fast core for the game process. |
+| Native 60 FPS target + staggered memory checks | Uses Fast and spreads Vulkan page checks across 240 frames. It requests interactive timing only for the new game process. |
+
+Start the interactive menu with Fast selected.
+
+```powershell
+.\games\python\python.exe -B .\tools\native_lan\launch.py menu --frames fast
+```
+
+The fast profile requests `SWR_SYNC_TARGET_FENCE=1`, `NXRT_VK_COMPLETION_WAKE=1`, `SWR_PACE=0` and `NXRT_VK_PRESENT=mailbox` in addition to `SWR_PRESENT_INTERVAL=1` and `SWR_ASYNC_SUBMIT=1`. Vulkan falls back to FIFO where mailbox is unavailable. The CPU selection requires a single processor group, distinct efficiency classes and at least six available performance cores. Other PCs keep Windows scheduling. The launcher respects inherited affinity limits and explicit environment overrides. It changes no power plan, save or INI file, and enables no frame generation. The profiles are experimental. If you see visual glitches, poor pacing or gameplay issues, restart with **Game settings**. Keep identical settings on both PCs while comparing runs.
+
+## Prepare shaders before playing
+
+Close the game first. On each PC, run `tools\native_lan\Orbitals LAN.cmd` and press **P** once before hosting or joining. From the checkout, `.\games\python\python.exe -B .\tools\native_lan\launch.py prepare` runs the same step. A first run may take a while and needs room for temporary files. Keep both PCs out of the lobby until preparation finishes.
+
+This uses the upstream archive reader, pinned decoder source and translator. The decoder build requires MinGW g++ and may download its verified source the first time. The script reads local game archives and validates the translated modules. Keep the working files and caches private. If interrupted, select **P** again. A partial result shows the exact count. Unsupported instructions can still cause missing effects or stalls.
+
+Options **1**, **4** and **5** reuse the matching prepared cache automatically. The launcher checks the game build, archive indexes and translator files. It leaves the previous cache and saves alone. Explicit `NXRT_SHADER_CACHE` and `NXRT_VK_PIPELINE_SEED` settings take precedence. Remove overrides before preparing.
+
+Vulkan still needs GPU-specific pipelines. During startup, the renderer warms the pipeline list for this game build and the states previously recorded on that PC. For the first run, leave both copies at **A Start** while this finishes. The LAN console reports the number built, already available and skipped when a list is processed. New combinations may still take time. Keep each PC's driver cache local. Compare the same scene and settings, and check the runtime log for `pipeline prewarm done` and shader waits on each PC.
+
+## 16:10 display and audio
+
+After building the Windows runtime, open the menu with the Smooth profile and a 1920×1200 panel resolution selected.
+
+```powershell
+.\games\python\python.exe -B .\tools\native_lan\launch.py menu --frames smooth --display 1920x1200
+```
+
+Select **1** offline, **5** to host or **4** to join. All profiles and the SDK connection tests run the same executable.
+
+Press **R** to cycle 1920×1200, 1280×800, 2560×1600 and Game settings. **F** resets the resolution to Game settings when changing profiles. A 16:10 selection enables TV mode for this launch, changes the Unreal viewport and leaves the configured internal 3D quality alone. Use **F1 → Display → TV resolution** to preview another size while TV mode is active. Movies use a centered 16:9 canvas for the picture and subtitles. Some menu artwork also has black bars. In a source build the graphics page offers **16:10** under **Aspect ratio**.
+
+The launcher leaves Windows volume unchanged. Check **F1 → Audio → Master volume** and the Orbitals entry in the Windows volume mixer if sound is missing. A launch warning indicates an inherited `SWR_AUDIO_MUTE=1` or `SWR_AUDIO_VOLUME=0`. Clear that override in the terminal you use to launch the game.
+
+## Connect
+
+1. Join the same Radmin network or Tailscale network. Use each PC's IPv4 address on that network. Normal private LAN addresses work too. Each player enters the **other PC's IP**. Direct pairing avoids a dependency on broadcast discovery. No router port forwarding is needed.
+2. Allow inbound UDP 47015 from the other PC for the game executable on each machine if Windows Firewall or a VPN policy blocks it. Keep the rule specific to the peer and interface. Leave the firewall enabled.
+3. Open the LAN menu on each system. On Windows, run `tools\native_lan\Orbitals LAN.cmd`. On Linux or SteamOS, use the commands above. Press K in either menu or use the `key` command to generate a random key. Share it privately. Use the same key on both machines for that session. The key prompt hides typing.
+4. Run option 2 on the host and option 3 on the other PC within 30 seconds. Both should report an SDK round trip. This diagnostic loads the game module and exchanges test messages via the SDK. It never starts a level.
+5. Close the diagnostic. Reopen the launcher and select **5** on the full-game host. When the launcher says **Host is listening**, select **4** on the joining PC. The host option is hidden for Friend's Pass.
+6. **Leave the host at A Start until both PCs show A Start.** A black screen during loading can last over 90 seconds. The launcher shows **Key accepted** first and **Game packets exchanged** when traffic has flowed both ways on the game port. Keep waiting for both title screens.
+
+### Enter the lobby
+
+These steps worked with two full-game copies on the same network.
+
+1. Press **A** (default keyboard **Space**) on each title screen. Select **Play Local** on both. Skip the **Play Online** main menu option. When the games are connected, the red lobby should show **Play Online** automatically.
+2. Press **A** on each copy to join. Each player can use their own keyboard with **Keyboard player** set to **1**. Once both players show **Ready**, only the host sees **Start**. The host selects it while the client waits.
+3. In the test, the host chose **Continue** with an existing save. At character selection the host pressed left for Maki, the client pressed right for Omura, and each confirmed with **A**.
+4. To skip the opening cutscene, wait for the prompt and hold **B** (default keyboard **Z**) on both copies. If you started holding B during loading, release it and hold it again.
+
+### If the joining screen stays black
+
+In a test on two PCs, both keys were accepted. The host entered **Play Online** before the joining PC sent its first game packet. The client sent 19 packets to port 7777 and got no reply. Repeating that menu choice in a separate host test closed the socket on 7777 and opened port 14001. Waiting longer on the client cannot restore the original listener.
+
+If the launcher reports that the host switched ports before joining, close both games with **Alt+F4** and start again at step 5. If the client reports no reply and the host is still at **A Start**, save both logs before restarting. Option 1 or the original launcher starts offline without the temporary LAN settings.
+
+In a second test on one PC, the client launched 113 seconds after the host. The host stayed at **A Start** and answered the first game packet 135 seconds after launch. Following the steps above brought both copies to the online lobby. Both players could mark themselves ready.
+
+### Command line
+
+These example addresses belong to the two players. Substitute your addresses. Use the same optional `--port` on both sides. Omit `--bind` to follow the Windows route to the peer.
+
+```powershell
+.\games\python\python.exe -B .\tools\native_lan\launch.py key
+# PC A
+.\games\python\python.exe -B .\tools\native_lan\launch.py host 26.20.30.42 --bind 26.20.30.41 --check
+# PC B
+.\games\python\python.exe -B .\tools\native_lan\launch.py join 26.20.30.41 --bind 26.20.30.42 --check
+```
+
+Remove `--check` on both sides when testing the game. An existing installed build can be selected with `--exe 'D:\path\to\Orbitals.exe'`. For Tailscale use the addresses assigned to the devices in the 100.64.0.0/10 range. The outer socket alone listens on the Windows network. Port 7777 belongs to the virtual guest network.
+
+## How to tell what worked
+
+Save each PC's `games\Orbitals\Orbitals.log` before restarting. Options 4 and 5 keep the previous log beside it as `Orbitals.previous.log`. Diagnostics and offline launches can overwrite the current log. For extra socket call logging set `$env:SWR_LAN_TRACE = '1'` in the current terminal before launching. Keep keys and personal paths out of reports.
+
+| Observation | What it establishes |
+|---|---|
+| 43 SDK bindings installed | The runtime found all requested symbols within SDK text. |
+| Peer authenticated | Both clients share the session key and exchanged challenges. |
+| SDK datagram check passed | The diagnostic received the other side's response through guest sockets. |
+| Game run shows guest bound UDP 7777 on host | A candidate listener exists. |
+| Game run shows sent and received guest datagrams | Bytes crossed the bridge. Handshake or lobby rejection is still possible. |
+| Both displays show Maki and Omura | The normal co-op layout. Check control and movement separately. |
+| Only the host moves, then only the client moves, and both copies show each action | Movement replicated in each direction during that test. |
+| Both PCs control distinct characters and agree on shared world changes | Evidence for the scenarios actually tested. |
+
+### Earlier fork measurements
+
+The following gameplay results, including the offline and Smooth tables, were recorded on the earlier experimental branch through [f363845](https://github.com/MoHazemZ/OrbitalsPCRecomp/commit/f363845c7185ffcde636931e33d3fe3073fca02b). They predate the integration with `dev` at `26ed24c`.
+
+Two copies of full 1.0.5 ran on one Windows laptop with an i7-13620H, 16 GB of RAM and an RTX 5060 Laptop GPU. Each ran in a 720×405 window with the same opening split-screen area and scripted movement. The average is the change in Vulkan present count divided by elapsed time between gameplay captures. Shader waits are the accumulated translation waits reported in each runtime log through the last capture.
+
+| Build | Sample | Host FPS | Client FPS | Host / client shader waits |
+| --- | ---: | ---: | ---: | ---: |
+| Earlier TCC | 72 s | 12.94 | 14.15 | 3.4 s / 5.8 s |
+| GCC 16.2.0, `-O1`, RC1 changes and prepared shaders | 74 s | 19.68 | 22.14 | None logged |
+
+This is one sample per build on loopback. The test changed several things at once and the input timing and background load varied. It cannot isolate GCC's contribution or predict two-PC performance. Some gameplay frame intervals still exceeded 150 ms. The setup script normally uses `-O2`.
+
+Of 23,427 shaders in the local archives, 23,417 passed SPIR-V validation. Ten encountered unsupported Ampere instructions. Both processes built all 1,437 startup pipeline entries before entering the lobby and skipped zero. The first warmup took 38.5 and 39.2 seconds in parallel with startup. An offline repeat with the local driver cache took 1.3 seconds for 1,438 entries.
+
+One offline process averaged 29.18 FPS across a separate 75.67-second sample of the opening area with two scripted players, with no logged shader translation waits. Both offline players moved independently. The LAN test ran two copies on the same CPU and GPU, so these samples cannot be used to estimate network overhead.
+
+On each Windows PC, press **F10**, open **Graphics** and turn on **FPS counter**. Compare frame rates in the same area of the opening level. Have one player move and stop while the other watches. Note whether the entire picture stutters, or whether only the remote character moves late or jumps back. Save both logs and the time of the first discrepancy.
+
+Test with separate local saves. On both PCs check role assignment, simultaneous movement in different directions, turning, jumping, landing on moving objects, and mutual visibility after a delay. Interact with one shared puzzle, release and reactivate it, trigger a checkpoint, respawn and change chapters. Compare both screens after each action. Disconnect one peer, confirm the other can leave, and test offline split-screen after a fresh normal launch. Record the build IDs, exact action and first divergence. Do not count seeing the same opening movie or a successful tunnel check as co-op.
+
+## Offline frame profile measurements
+
+We measured one full 1.0.5 GCC process in offline split-screen on the same i7-13620H and RTX 5060 Laptop GPU as the loopback test. Two scripted pads moved through the opening of Repair the Ship and stopped near the door. The window was 720×405, captures were 1920×1080 and the audio was muted. The screen shows both players throughout. One run per configuration, with varying warmup and background load.
+
+| Profile | Sample | Average FPS | Typical p95 | Longest frame in full windows |
+| --- | ---: | ---: | ---: | ---: |
+| Previous GCC settings | 75.67 s | 29.18 | 41.81 ms | 149.92 ms |
+| Native 60 target | 75.23 s | 39.76 | 39.71 ms | 99.10 ms |
+| Target plus CPU selection and GPU wait options | 74.45 s | 38.98 | 37.28 ms | 83.21 ms |
+| Same options with a 720p scene | 74.56 s | 39.83 | 36.39 ms | 154.66 ms |
+| Fast profile, original scene resolution and mailbox presentation | 74.67 s | 44.86 | 28.08 ms | 90.40 ms |
+
+Average FPS uses the change in the Vulkan present counter divided by elapsed time between two gameplay captures. Typical p95 is the median of the 95th-percentile frame intervals from complete 300-frame reporting windows within the sample. The last column uses the largest maximum from those windows. Partial windows at the endpoints are excluded from both latency columns. All tests reused the prepared shader cache. No shader translation waits were logged in these runs. Slow frames remained, including texture uploads and GPU waits. These short samples do not establish sustained 60 FPS or two-PC performance.
+
+In the Fast run the complete windows ranged from 37.16 to 57.20 FPS. The 36.5-second input script took 36.5 seconds on the log clock.
+
+### Smooth and 16:10 follow-up
+
+These samples also used one offline process. The two windowed runs used 1920×1080 captures. For the last two samples we verified 1920×1200 source, viewport and window with both players visible. The first three rows follow the same route. The last row uses repeated movement in the same session.
+
+| Profile and sample | Seconds | Average FPS | p95 frame time | Longest interval | Over 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fast, 720×405 window, muted | 74.67 | 44.86 | 32.61 ms | 123.14 ms | 18 |
+| Smooth, 720×405 window, muted | 74.54 | 45.77 | 31.24 ms | 68.43 ms | 4 |
+| Smooth, 1920×1200, sound on, opening walk | 74.31 | 47.73 | 26.87 ms | 54.42 ms | 3 |
+| Smooth, 1920×1200, sound on, repeated movement | 62.64 | 45.50 | 29.35 ms | 185.22 ms | 1 |
+
+The average uses Vulkan presents. The three frame-time columns use the game’s `frames.csv` submission intervals. Match the `n` column to the screenshot present numbers because the log and CSV start at different times. Discard the first second after the initial capture and stop before the final capture. Counting by raw log seconds would incorrectly include capture stalls. The p95 here uses individual intervals across the sample.
+
+Windows reported sound in the game session at the title and in split-screen. The runtime reported zero audio underrun frames. In the repeated movement test the renderer logged 100 ms of texture uploads on frame 11755 and 64 ms of GPU waits on frame 11757. Both reported 0 ms of pipeline creation. Preparing shaders alone cannot address this stall. CPU speed and memory pressure varied across the runs. None reached sustained 60 FPS.
+
+### Two Windows PCs on the dev integration
+
+**Open loading issue.** The tester saw one PC finish loading ahead of the other. A connected peer can exchange packets before both players can act. Wait for both screens after travel. See the [timeline and proposed checks](NATIVE_LAN_INTEGRATION.md#when-one-pc-finishes-loading-first) for how to distinguish a presentation delay from a persistent world-state mismatch.
+
+Both PCs ran Full 1.0.5 with the GCC game module, Smooth and the same runtime built from `1072647` on `dev` at `26ed24c`. The tester saw both characters move correctly on both screens, with stutters. This run did not verify puzzle state, checkpoint persistence or VPN behavior.
+
+The comparison uses seconds 245–405 after the first authenticated peer event on each PC. Both gameplay markers had started, every focus sample in the window showed the game in the foreground, and the window ends before shutdown. The clocks are aligned approximately. Average FPS, p95 and the count above 50 ms use consecutive game submissions entirely inside that window. The last column uses the largest reported Vulkan present interval from complete reporting windows inside the sample.
+
+| Role and output window | Average FPS | p95 submission interval | Over 50 ms | Longest present gap |
+| --- | ---: | ---: | ---: | ---: |
+| Laptop host, 1920×1200 | 50.65 | 25.01 ms | 48 | 5.03 s |
+| Desktop client, 1920×1080 | 49.58 | 22.28 ms | 60 | 9.02 s |
+
+Both PCs answered all 80 ICMP probes in each direction in this window. Median RTT was 1 ms on both sides. Neither runtime logged a disconnect in the window. ICMP cannot establish UDP delivery or rule out network jitter. The client logged a peer disconnect at the end of the session, around host shutdown. The client audio underrun counter rose during startup and stayed flat during the sample.
+
+Both renderers prewarmed all 1,437 listed pipelines. The slowest host replay frame took 5,034 ms, including 4,534 ms of pipeline creation and 3 ms of texture uploads. On the client the slowest replay frame took 9,018 ms with 4,154 ms of pipeline creation and 2 ms of uploads. Pipeline creation accounts for only part of the client pause. The surrounding 60-frame reporting intervals added 81 and 83 pipelines respectively. Neither runtime logged a wait for shader translation.
+
+The host recorded 150 additional pipeline states. A separate offline startup with a copy of that PC's cache prewarmed 1,587 of 1,587 entries with zero skipped. A repeat of the same two-PC route with both caches intact is still needed to measure the effect on gameplay. Keep each PC's `Orbitals_nvn/vk` folder in place between runs.
+
+## Implementation and limits
+
+The original experimental ZIP sampled controller reports in the video loop. This replacement preserves its opt-in roles, peer and bind settings, shared key format and default port. It removes the controller protocol. Game datagrams travel through the socket entry points already imported by the recompiled game.
+
+- Upstream `runtime/svc_core.c` has incomplete BSD, NIFM and LDN services. This patch resolves exported SDK symbols at launch, checks the guest text bounds, then installs the Windows-only callbacks. No fixed guest addresses are used for dispatch. It implements the IPv4 UDP operations needed for this path, numeric address lookup for the two peers, local event counters, polling, selection, and NIFM address and availability. It does not implement full console networking, internet access, DNS, LDN scanning or NPLN authentication.
+- The Switch2 platform config in the examined client selects NPLN for gameplay and beacon traffic. A process-local RomFS overlay requests Unreal's IP driver, IP connection and Null online subsystem. The host requests a listen server on the original front-end map. A client URL on the command line alone did not produce packets. Putting the numeric destination in `LocalMapOptions` with an empty default map triggered a real connection attempt. The overlay is discarded after exit. No edits are made to the game's packages or original user settings.
+- The executable contains Unreal movement and correction functions, rigid-state replication and game-specific RPC names including `UpdateLobbyReadyState_Server`, `SetTriggerCount_Server`, `SetCheckpoint_Multicast`, `InitiateCheckpointLoad_Multicast` and `OnSelectedChapter_Multicast`. The design relies on the original game for ownership, movement, physics, interactions, world events, travel and progression. These symbols alone prove neither successful session creation nor replication coverage. There is no parallel state serializer or guessed write to actor memory.
+- One connected Windows UDP socket carries authenticated virtual-port datagrams. Both roles retry the initial handshake, verify HMAC-SHA256 and session nonces, reject replays with a 64-packet window, and expire a silent peer after 10 seconds. Only the configured peer can receive guest broadcasts. Use a fresh random key each time. The tunnel authenticates data and relies on the VPN for encryption. Unreal handles gameplay reliability. There is no extra replay of lost game packets. Limits include 4096-byte datagrams, 64 queued per socket, nonblocking reads and waits capped at 10 ms.
+- A level-load crash reported `c00000fd` on a host thread in the TCC-built game module. Raising the host thread stack reserve from 64 MB to 256 MB allowed both processes to load the level. The launcher requests 256 MB for LAN sessions. The scripted input test now connects a second virtual controller only when a second script is present. The LAN launcher leaves the game's camera layout alone.
+- Pressing **A** once near a door had no visible effect. The next gameplay check needs a working interaction with an on-screen prompt and a checkpoint that both copies can reach.
+
+## Attribution
+
+The earlier performance experiments used Dimi-Sama's [Liftoff 0.1.7.6-rc1 work](https://github.com/Dimi-Sama/OrbitalsPCRecomp/issues/11#issuecomment-7644546140). This integration keeps the compiler and renderer improvements from the newer `dev` base. The LAN prototype and integration were developed with ChatGPT and Codex, with gameplay testing by the fork owner.
+
+SwitchRecomp by MZ Labs, with the original [license](../LICENSE.txt), [notice](../NOTICE.txt) and startup credit preserved. Address handling, guest socket constants, poll conventions and local range checks adapt [Adrià's mkw-recomp socket layer](https://github.com/adriadam10/mkw-recomp/blob/a9bd77294a0e316f4a2cf608fc0ad2ddd3997211/runtime/sdk/ov/ov_socket.c) under its [MIT license](LICENSE-mkw-recomp.txt). The network status and route helpers in `ov_net.c` and `ov_lanaddr.c` informed the design. Mario Kart's game protocol is not used.

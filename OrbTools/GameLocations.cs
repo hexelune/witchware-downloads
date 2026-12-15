@@ -1,0 +1,381 @@
+// Hex3lune's WitchWare. AGPL-3.0 with the terms of Liftoff-Dev/NOTICE.txt.
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+internal sealed partial class OrbitalsPC {
+    // Only locations are stored per Windows user. Game data and the encrypted resume
+    // checkpoint stay with the selected installation. Neither path depends on the EXE.
+    const string LibraryKey=@"Software\Hex3lune\WitchWare";
+    const string GameId="Orbitals";
+    static string Stored(string key,string name) {
+        try {
+            using(var k=Registry.CurrentUser.OpenSubKey(LibraryKey+key))
+                return k==null?"":k.GetValue(name,"",RegistryValueOptions.DoNotExpandEnvironmentNames) as string??"";
+        } catch {return "";}
+    }
+    static void Store(string key,string name,string value) {
+        using(var k=Registry.CurrentUser.CreateSubKey(LibraryKey+key))
+            k.SetValue(name,value,RegistryValueKind.String);
+    }
+    static string SavedFolder(string game) {return Stored(@"\Games\"+game,"InstallDir");}
+    static void RememberFolder(string game,string dir) {
+        Store(@"\Games\"+game,"InstallDir",new DirectoryInfo(dir).FullName.TrimEnd('\\'));
+    }
+    static string LauncherFile {get{return Assembly.GetExecutingAssembly().Location;}}
+    static string DesktopPath {get{return Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);}}
+    static bool At(string x,string y) {
+        return !String.IsNullOrEmpty(x) && !String.IsNullOrEmpty(y) &&
+            String.Equals(Path.GetFullPath(x).TrimEnd('\\'),Path.GetFullPath(y).TrimEnd('\\'),StringComparison.OrdinalIgnoreCase);
+    }
+    static bool InsideManagedFolder(string path,string folder) {
+        return new[]{"Liftoff-Dev","OrbTools","Orbitals_components","Orbitals_saved"}.Any(
+            name=>Path.GetFullPath(path).StartsWith(Path.Combine(folder,name)+"\\",StringComparison.OrdinalIgnoreCase));
+    }
+    static string LocalPath(string raw,bool folder) {
+        string s=raw.Trim().Trim('"');
+        if(s.Length<3 || s[1]!=':' || !Char.IsLetter(s[0]) || (s[2]!='\\' && s[2]!='/') ||
+           s.IndexOf(':',2)>=0 || s.IndexOfAny(new[]{'*','?','"','<','>','|'})>=0)
+            throw new IOException("Укажите полный путь на локальном диске.");
+        if(s.Replace('/','\\').Split('\\').Any(v=>v.EndsWith(".") || v.EndsWith(" ")))
+            throw new IOException("Проверьте путь. Имена папок не должны оканчиваться точкой или пробелом.");
+        string path=Path.GetFullPath(s).TrimEnd('\\');
+        if(path.Length<4)throw new IOException("Выберите отдельную папку, а не корень диска.");
+        var drive=new DriveInfo(Path.GetPathRoot(path));
+        if(!drive.IsReady || (drive.DriveType!=DriveType.Fixed && drive.DriveType!=DriveType.Removable))
+            throw new IOException("Выберите доступный локальный диск.");
+        if(folder && !String.Equals(drive.DriveFormat,"NTFS",StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Для игры нужна папка на диске NTFS.");
+        CheckRecoveryPath(path);
+        return path;
+    }
+    static bool Recognized(string path) {
+        return File.Exists(Path.Combine(path,@"OrbTools\kit.manifest.json")) &&
+            Directory.Exists(Path.Combine(path,"Liftoff-Dev"));
+    }
+    static bool HasInstall(string path) {
+        return Recognized(path) || File.Exists(Path.Combine(path,".witchware-install")) ||
+            Directory.Exists(Path.Combine(path,"Orbitals_saved"));
+    }
+    static void SelectGameRoot() {
+        // Compatibility with portable installs. Test modes never consult or change the profile.
+        string saved=SavedFolder(GameId);
+        try {
+            if(saved!="") {
+                string p=LocalPath(saved,true);
+                if(HasInstall(p)) {Root=p+"\\";return;}
+            }
+            if(HasInstall(LauncherDirectory))RememberFolder(GameId,LauncherDirectory);
+        } catch { /* An offline disk can be reconnected on the installation page. */ }
+    }
+    void RefreshLauncherPath() {
+        if(preview)return;
+        try {
+            string before=Stored("","ShortcutTarget");
+            if(before.Length==0 || At(before,LauncherFile))return;
+            DesktopShortcut.Refresh(LauncherFile,DesktopPath,before);
+            if(!File.Exists(before))Store("","ShortcutTarget",LauncherFile);
+        } catch { /* A read-only desktop must not prevent startup. */ }
+    }
+    static void EnsureShortcut() {
+        DesktopShortcut.Create(LauncherFile,DesktopPath);
+        Store("","ShortcutTarget",LauncherFile);
+    }
+    static void ActivateFolder(string path) {
+        RememberFolder(GameId,path);
+        Root=path.TrimEnd('\\')+"\\";
+    }
+
+    TextBox installNup,installDir;
+    Label installNote;
+    Key chooseDir,installButton;
+    static TextBox PathBox(Control host,string caption,int x,int y,int width) {
+        var box=new TextBox {Bounds=new Rectangle(x,y,width,32),MaxLength=4096,
+            Font=new Font("Segoe UI",16,GraphicsUnit.Pixel),BackColor=PanelColor,ForeColor=Pale,
+            BorderStyle=BorderStyle.FixedSingle,AccessibleName=caption};
+        host.Controls.Add(box);
+        return box;
+    }
+    string PickLocation(IWin32Window owner,string prompt,string initial,bool create) {
+        using(var d=new FolderBrowserDialog{Description=prompt,ShowNewFolderButton=create}) {
+            if(Directory.Exists(initial))d.SelectedPath=initial;
+            return d.ShowDialog(owner)==DialogResult.OK?d.SelectedPath:null;
+        }
+    }
+    void BuildInstallChoices() {
+        TextAt(setup,"1    Путь к вашей лицензионной копии игры",0,2,AreaW,26,16,Blush,true);
+        installNup=PathBox(setup,"Путь к вашей лицензионной копии игры",0,38,327);
+        Btn(setup,"Выбрать",338,31,118,40,PanelColor,delegate{
+            string s=PickSource();
+            if(s!=null){installNup.Text=s;installNup.SelectionStart=s.Length;installNup.ScrollToCaret();}
+        },"folder");
+        TextAt(setup,"2    Папка установки",0,85,AreaW,26,16,Blush,true);
+        installDir=PathBox(setup,"Папка игры",0,121,327);
+        chooseDir=Btn(setup,"Обзор",338,114,118,40,PanelColor,delegate{
+            string s=PickLocation(this,"Пустая папка для Orbitals",installDir.Text,true);
+            if(s!=null)installDir.Text=s;
+        },"folder");
+        installNote=TextAt(setup,"",0,170,AreaW,82,15,Muted);
+        Btn(setup,"Найти игру",0,254,214,41,PanelColor,()=>ShowLocation(false),"folder");
+        Btn(setup,"Справка  ·  F1",226,254,230,41,PanelColor,OpenGuide,"guide");
+        Btn(setup,"В библиотеку",0,313,202,48,PanelColor,Library,"back");
+        installButton=Btn(setup,"Установить",214,313,242,48,Ice,BeginInstall);
+        installNup.TextChanged+=delegate{ShowChoiceStatus();};
+        installDir.TextChanged+=delegate{ShowChoiceStatus();};
+    }
+    void ShowChoiceStatus() {
+        installButton.Enabled=installNup.Text.Trim().Length>0 && installDir.Text.Trim().Length>0;
+        installNote.ForeColor=Muted;
+        installNote.Text="Понадобится около 35 ГБ и доступ в интернет.\nИсходный файл останется на месте. На рабочем столе появится ярлык WitchWare.";
+    }
+    void ShowInstallChoices() {
+        bool fixedFolder=!preview && HasInstall(Root);
+        installDir.ReadOnly=fixedFolder;
+        chooseDir.Enabled=!fixedFolder;
+        if(fixedFolder)installDir.Text=Root.TrimEnd('\\');
+        ShowChoiceStatus();
+        if(fixedFolder)installNote.Text="Установка продолжится в этой папке. Исходный файл останется на месте.";
+        else if(!preview && SavedFolder(GameId)!="")
+            installNote.Text="Старая папка недоступна. Подключите диск или нажмите «Найти игру» и укажите папку с OrbTools и Liftoff-Dev.";
+    }
+    static string ValidateNup(string text) {
+        string p=LocalPath(text,false);
+        if(!File.Exists(p) || !Path.GetExtension(p).Equals(".nup",StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Выберите файл игры кнопкой «Выбрать». Требования к копии указаны в справке (F1).");
+        using(var f=new BinaryReader(File.OpenRead(p))) {
+            if(f.BaseStream.Length<128 || f.ReadUInt32()!=0x0150554e || f.ReadUInt16()!=128 || f.ReadUInt16()!=1)
+                throw new IOException("Не удалось распознать игру. Проверьте совместимость в справке (F1).");
+            f.BaseStream.Position=64;
+            if(f.ReadInt64()!=f.BaseStream.Length)throw new IOException("Размер файла не совпадает с ожидаемым. Проверьте, завершено ли копирование.");
+        }
+        return p;
+    }
+    static string NewFolder(string value,string source,bool install) {
+        string dest=LocalPath(value,true);
+        if(dest.Length>120)throw new IOException("Выберите более короткий путь, чтобы поместились файлы сборки.");
+        if(File.Exists(dest))throw new IOException("Вместо файла выберите папку для установки.");
+        for(var p=Directory.GetParent(dest);p!=null;p=p.Parent)
+            if(Recognized(p.FullName))throw new IOException("Выберите папку за пределами другой установки.");
+        if(!install && (At(dest,source) || dest.StartsWith(source.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase)))
+            throw new IOException("Выберите папку за пределами текущей установки.");
+        if(Directory.Exists(dest))foreach(var path in Directory.EnumerateFileSystemEntries(dest)) {
+            if(install && (At(path,source) || At(path,LauncherFile)))continue;
+            if(install && At(dest,LauncherDirectory) &&
+              (Path.GetFileName(path)==".witchware-atelier.txt" || Path.GetFileName(path)==Release.DirectoryName))continue;
+            throw new IOException("В этой папке есть другие файлы. Выберите пустую папку или создайте новую.");
+        }
+        if(install && new DriveInfo(Path.GetPathRoot(dest)).AvailableFreeSpace<35L*1024*1024*1024)
+            throw new IOException("Для первой установки выберите диск с 35 ГБ свободного места.");
+        Directory.CreateDirectory(dest);
+        CheckRecoveryPath(dest);
+        string test=Path.Combine(dest,".witchware-write-"+Guid.NewGuid().ToString("N"));
+        using(new FileStream(test,FileMode.CreateNew,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose)){}
+        return dest;
+    }
+    void BeginInstall() {
+        if(preview || working)return;
+        try {
+            string source=ValidateNup(installNup.Text);
+            if(!EnsureActivation(false))return;
+            string dest=HasInstall(Root)?LocalPath(Root,true):NewFolder(installDir.Text,source,true);
+            ActivateFolder(dest);
+            try {EnsureShortcut();shortcutWarning=false;}catch {shortcutWarning=true;}
+            Run("install",null,source);
+        } catch(Exception e) {
+            installNote.ForeColor=Blush;
+            installNote.Text=e.Message;
+        }
+    }
+    bool shortcutWarning;
+
+    static string ValidateGameFolder(string text) {
+        string path=LocalPath(text,true);
+        if(!Recognized(path)) {
+            string upper=ResolveRoot(path).TrimEnd('\\');
+            if(!Recognized(upper))throw new IOException("Выберите папку с OrbTools и Liftoff-Dev.");
+            path=upper;
+        }
+        foreach(string name in new[]{@"OrbTools\kit.manifest.json",@"Liftoff-Dev\python\python.exe",
+            @"Liftoff-Dev\games\Orbitals\Orbitals.exe",@"Liftoff-Dev\games\Orbitals\Orbitals_code.dll",
+            @"Liftoff-Dev\games\Orbitals\Orbitals_data\exefs\main"}) {
+            string item=Path.Combine(path,name);
+            CheckRecoveryPath(item);
+            if(!File.Exists(item))throw new IOException("Установка неполная. Не найден "+Path.GetFileName(item)+".");
+        }
+        return path;
+    }
+
+    // Run only the mover embedded in this EXE. A manually selected folder must
+    // contain the exact interpreter shipped with our kit, including all its modules.
+    static byte[] VerifiedMover(string folder) {
+        string home=Path.Combine(folder,"Liftoff-Dev");
+        string py=Path.Combine(home,"python");
+        CheckRecoveryPath(py);
+        if(File.Exists(Path.Combine(home,"pyvenv.cfg")))throw new IOException("Обнаружена сторонняя среда Python.");
+        using(var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream("Kit.zip"))
+        using(var kit=new ZipArchive(resource,ZipArchiveMode.Read))
+        using(var data=new MemoryStream()) {
+            using(var src=kit.GetEntry("OrbTools/redist/python.nupkg").Open())src.CopyTo(data);
+            data.Position=0;
+            using(var zip=new ZipArchive(data,ZipArchiveMode.Read,true))
+                if(!MatchesPython(py,zip))throw new IOException("Python отличается от комплекта. Проверьте файлы установки.");
+            using(var output=new MemoryStream()) {
+                using(var src=kit.GetEntry("OrbTools/relocate.py").Open())src.CopyTo(output);
+                return output.ToArray();
+            }
+        }
+    }
+    static void MoveFiles(string from,string to,string mode,IProgress<int> meter) {
+        string basePath=mode=="copy"?from:to;
+        byte[] code=VerifiedMover(basePath);
+        var info=new ProcessStartInfo(Path.Combine(basePath,@"Liftoff-Dev\python\python.exe"),
+            "-I -B -X utf8 -u - --mode "+mode+" --source "+Q(from.TrimEnd('\\'))+" --target "+Q(to.TrimEnd('\\'))) {
+            WorkingDirectory=basePath,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
+            RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,
+            StandardErrorEncoding=Encoding.UTF8
+        };
+        using(var child=Process.Start(info)) {
+            Task<string> errors=child.StandardError.ReadToEndAsync();
+            using(var input=child.StandardInput.BaseStream)input.Write(code,0,code.Length);
+            string line,last="";
+            while((line=child.StandardOutput.ReadLine())!=null) {
+                int n;
+                if(line.StartsWith("@move ") && Int32.TryParse(line.Substring(6),out n) && n>=0 && n<=100)
+                    meter.Report(n);
+                else if(line.Trim()!="")last=line;
+            }
+            child.WaitForExit();
+            string error=errors.Result.Trim();
+            if(child.ExitCode!=0)
+                throw new IOException(last.Length>0?last:error.Length>0?error:"Не удалось проверить файлы.");
+        }
+    }
+
+    void ShowStorage(){ShowLocation(true);}
+    void ShowLocation(bool move) {
+        if(working || trackedGame!=null || pendingSource!=null || preview)return;
+        using(var panel=new StorageWindow(this,move)) {
+            if(panel.ShowDialog(this)!=DialogResult.OK)return;
+        }
+        adventures.Clear();bookLoaded=bookUnsaved=bookReadOnly=false;
+        ReloadGameChoices();
+        if(!move){
+            if(gameBadge.Image!=null){var prior=gameBadge.Image;gameBadge.Image=null;prior.Dispose();}
+            if(gameIcon!=null){gameIcon.Dispose();gameIcon=null;}
+            LoadLocalCover();
+        }
+        if(move)ShowService();else Library();
+    }
+
+    sealed class StorageWindow : Form {
+        readonly OrbitalsPC app;
+        readonly bool moving;
+        readonly TextBox location;
+        readonly Label note,status;
+        readonly ProgressBar meter;
+        readonly Key browse,apply,close,open;
+        bool active,done;
+        internal StorageWindow(OrbitalsPC owner,bool move) {
+            app=owner;moving=move;
+            Text=move?"Расположение Orbitals":"Найти Orbitals";
+            AutoScaleMode=AutoScaleMode.None;FormBorderStyle=FormBorderStyle.None;
+            StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;
+            ClientSize=new Size(604,403);BackColor=Ink;
+            app.TextAt(this,Text,24,18,552,39,25,Pale,true);
+            if(move) {
+                var old=app.TextAt(this,Root.TrimEnd('\\'),26,60,278,60,15,Lilac);
+                old.AutoEllipsis=true;
+                app.tips.SetToolTip(old,Root);
+                open=app.Btn(this,"Папка игры",310,64,149,41,PanelColor,()=>app.Open(Game),"folder");
+                app.Btn(this,"Ярлык",469,64,107,41,PanelColor,delegate{
+                    if(active)return;
+                    try {EnsureShortcut();app.shortcutWarning=false;status.Text="Ярлык на рабочем столе готов.";}
+                    catch {status.Text="Проверьте доступ к рабочему столу.";}
+                });
+            } else {
+                app.TextAt(this,"Укажите папку, где лежат OrbTools и Liftoff-Dev. Лаунчер проверит установку и запомнит новый путь.",26,64,550,58,16,Lilac);
+            }
+            app.TextAt(this,move?"Перенести в пустую папку":"Папка установленной игры",26,131,540,27,16,Blush,true);
+            location=PathBox(this,"Папка Orbitals",26,171,411);
+            browse=app.Btn(this,"Обзор",448,164,128,41,PanelColor,delegate{
+                string p=app.PickLocation(this,move?"Пустая папка для переноса":"Папка с OrbTools и Liftoff-Dev",location.Text,move);
+                if(p!=null)location.Text=p;
+            },"folder");
+            note=app.TextAt(this,move?
+                "Перенесу игру, моды, сохранения и настройки. Удалю прежние файлы только после сверки копии. Лаунчер и исходный файл останутся на месте.":
+                "Выберите папку, куда вы установили игру через WitchWare. Повторная установка не потребуется.",26,216,550,65,15,Muted);
+            meter=new ProgressBar{Bounds=new Rectangle(26,281,550,7),Visible=false};
+            Controls.Add(meter);
+            status=app.TextAt(this,"",26,291,550,35,15,Gold,true);
+            close=app.Btn(this,"Назад",26,337,220,44,PanelColor,Close,"back");
+            apply=app.Btn(this,move?"Перенести игру":"Подключить игру",258,337,318,44,Ice,Apply);
+            apply.Enabled=false;
+            location.TextChanged+=delegate{apply.Enabled=location.Text.Trim().Length>0;};
+            CancelButton=close;
+            FormClosing+=delegate(object sender,FormClosingEventArgs e) {
+                if(active && e.CloseReason!=CloseReason.WindowsShutDown)e.Cancel=true;
+                if(done)DialogResult=DialogResult.OK;
+            };
+        }
+        async void Apply() {
+            if(active)return;
+            if(done){DialogResult=DialogResult.OK;return;}
+            active=true;
+            apply.Enabled=close.Enabled=browse.Enabled=false;
+            location.ReadOnly=true;
+            if(open!=null)open.Enabled=false;
+            meter.Visible=true;meter.Value=0;
+            status.Text="Проверяю папки…";
+            try {
+                string source=moving?ValidateGameFolder(Root):SavedFolder(GameId);
+                if(moving && InsideManagedFolder(LauncherFile,source))
+                    throw new IOException("Сначала перенесите сам EXE за пределы служебных папок.");
+                if(moving && !At(LauncherDirectory,source) && LauncherDirectory.StartsWith(source.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Вынесите лаунчер из вложенной папки игры.");
+                string dest=moving?NewFolder(location.Text,source,false):ValidateGameFolder(location.Text);
+                if(String.IsNullOrEmpty(source))source=dest;
+                string step=moving?"Перенос и проверка":"Проверка установки";
+                IProgress<int> progress=new Progress<int>(n=>{
+                    if(IsDisposed || !active)return;
+                    meter.Value=n;status.Text=step+"   ·   "+n+"%";
+                });
+                status.Text=step+"…";
+                await Task.Run(()=>MoveFiles(source,dest,moving?"copy":"relink",progress));
+                ValidateGameFolder(dest);
+                ActivateFolder(dest);
+                done=true;
+                if(moving) {
+                    step="Освобождаю прежнюю папку";
+                    status.Text=step+"…";
+                    await Task.Run(()=>MoveFiles(source,dest,"cleanup",progress));
+                }
+                meter.Value=100;
+                note.Text=dest;
+                status.Text=moving?"Игра перенесена. Новый путь сохранён.":"Игра подключена.";
+                if(!moving && Stored("","ShortcutTarget")=="") {
+                    try {EnsureShortcut();}catch {note.Text="Игра доступна. Не удалось создать ярлык на рабочем столе.";}
+                }
+            } catch(Exception e) {
+                meter.Visible=false;
+                note.ForeColor=Blush;note.Text=e.Message;
+                status.Text=done?"Новый путь сохранён. Остались файлы в старой папке.":"Путь к игре не изменён.";
+            } finally {
+                active=false;
+                if(!IsDisposed) {
+                    if(done) {apply.Text="Готово";close.Visible=false;}
+                    else {location.ReadOnly=false;browse.Enabled=close.Enabled=true;if(open!=null)open.Enabled=true;}
+                    if(done && open!=null)open.Visible=false;
+                    apply.Enabled=true;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,198 @@
+"""Rebuild Hex3lune's Witchware.exe from the source bundle. No personal game data is used."""
+import hashlib
+import fnmatch
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+BASE = Path(__file__).resolve().parents[1]
+TOOLS = BASE / "OrbTools"
+KIT = BASE / "Liftoff-Dev"
+REV = "14ef48e6addbe94bae40d94cbd8b6317398f0689"
+# Use a reviewed source tree. No working-directory scans or staged files.
+EXTRA_SOURCES = {"runtime/nvn/vk/vk_sequence.inc", "runtime/nvn/vk/vk_multi.inc",
+                 "runtime/nvn/vk/vk_tex_worker.inc"}
+OMIT = (".github/*", "docs/images/*", "README.md")  # upstream screenshot gallery
+SOURCES = ("maintenance.py", "Service.cs", "level.py", "six_levels.py", "build.py", "build_qhd.py", "bridge.py", "fps.py", "OrbitalsPC.cs", "README-RU.txt",
+           "HexTheme.cs", "FpsView.cs", "Activation.cs", "ActivationWindow.cs", "Advisor.cs", "IncidentBook.cs", "Library.cs", "DiscordRpc.cs", "WitchPresence.cs", "GameOptions.cs", "InstallProgress.cs", "Recovery.cs", "Resume.cs", "art/hex3lune.png",
+           "art/discord/witchware.ico", "art/discord/witchware.png", "art/orbitals-cover.png",
+           "Atmosphere.cs", "WitchPixels.cs", "AtelierInput.cs", "Adventures.cs", "ReleaseDesk.cs", "SelfUpdate.cs", "DesktopShortcut.cs", "GameLocations.cs", "relocate.py",
+           "Uninstall.cs", "uninstall.py", "nup_choice.py", "mods.py", "ModDesk.cs", "SaveDesk.cs",
+           "PadDrawing.cs", "pad_art.py", "art/xbox_l.bgra", "art/xbox_r.bgra",
+           "kit-files.txt", "app.manifest", "test_pair.py", "check.py", "presence.py", "chapters.py", "game_status.py", "game_health.py", "effects.py",
+           "incident_scan.py", "incident_network.py", "incident_store.py", "incident_watch.py",
+           "internet.py", "rtc.py", "rtc/LICENSE", "rtc/share/licenses/libjuice.txt",
+           "rtc/share/licenses/libsrtp.txt", "rtc/share/licenses/OpenSSL.txt",
+           "rtc/share/licenses/usrsctp.txt", "redist/COPYING-ooz.txt","redist/NOTICE.txt")
+
+COMPONENTS = {
+    "rtc/bin/datachannel.dll": "2c80edaf1900e09d62a8cc71c5495f91c2a2b4606565a49b4c0c248ddf5bf2bc",
+    "redist/python.nupkg": "7cd9d07aec975212344dc6f7e45019378cf6775dd564181e269010a1eddaaec7",
+    "redist/kraken.cpp": "20c48a30db54efa7681f8c9c674f2a16f081373872d033885a6fdf244b9cff01",
+    "redist/dotnet-runtime-10.0.15-win-x64.zip": "c9f219ad2ec570478f4b1950ae56f88a48e76cabba75e7f54764a1d8a9009e87",
+    "redist/SDL3-3.4.16-win32-x64.zip": "4217944b4e51457af4a59c82d883f8443b3e65964b2acd8943484c492756c4b6",
+    "redist/spirv-tools-2026.4-h49e36cd_2.conda": "933e40fe9ca887a63ef742260f0ed801cda317354806504d864764a4ed9749e1",
+    "redist/vc_redist.x64.exe": "7aca0477c32519e54d888102ecf02495c8c05f83d61858a73bf75958ddc29835"
+}
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(KIT), *args]).decode("utf-8").strip()
+
+
+def public_paths(paths):
+    exclusions = list(OMIT)
+    exclusions.extend(line.strip() for line in
+        (KIT / "tools/release/public_exclude.txt").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#"))
+    return sorted(name for name in paths if not any(
+        fnmatch.fnmatchcase(name, mask) for mask in exclusions))
+
+
+def audit_file(name, path):
+    from tools.release import audit_rules
+    data = path.read_bytes()
+    reason = audit_rules.name_reason(name, data)
+    if reason:
+        raise ValueError(f"{name}: {reason}")
+    # The upstream audit treats even a private network mask as a machine IP.
+    # Only the standard subnet and the two synthetic unit-test addresses qualify.
+    local_examples = {"tools/native_lan/orbitals_lobby.py": (b"0.0/16",),
+                      "tests/native_lan/test_lobby.py": (b"17.5", b"19.255")}
+    for suffix in local_examples.get(name, ()):
+        data = data.replace(b'"192.168.' + suffix + b'"', b'"EXAMPLE"')
+    if audit_rules.text_reasons(name, data):
+        raise ValueError(f"Review private data before packaging: {name}")
+
+
+def activity_data(path):
+    """Fixed local catalog for the launcher, including pre-install activities."""
+    import presence
+    rows = []
+    footer = presence._episode_text()
+    for key in presence._TEXT:
+        activity = presence._activity(key)["args"]["activity"]
+        title, goal = footer.get(key, ("", ""))
+        rows.append("\t".join((key, activity["details"], activity.get("state", ""), activity["name"],
+                               str(activity["type"]), "Orbitals · " + title if title else "", goal)))
+    path.write_text("\n".join(rows), encoding="utf-8")
+
+
+def main():
+    sys.path.insert(0, str(KIT))
+    listing = TOOLS / "kit-files.txt"
+    if (KIT / ".git").exists():
+        changed = set(git("diff","--name-only","HEAD").splitlines())
+        if git("rev-parse", "HEAD") != REV or changed - {"runtime/plat.c","runtime/mem.c",
+                "runtime/main.c", "runtime/lan_link.h", "runtime/lan_link.c", "runtime/nvn/vk/vk_ctl.c",
+                "runtime/nvn/vk/vk_page_cooling.h", "tests/test_page_cooling.c",
+                "runtime/svc_hid.c", "runtime/settings_win32.inc", "runtime/settings_choices.h",
+                "tools/native_lan/launch.py", "tools/native_lan/orbitals_lobby.py", "tests/native_lan/harness.c", "tests/native_lan/test_lobby.py",
+                "tools/release/setup-windows.ps1", "tools/linux-cross/fetch_zig.py", "tools/nxshader/nxs_prepare.py",
+                "switchrecomp.py", "launcher/tests/test_code_update.py",
+                "tools/nxshader/pipeline_seeds/d6efcc0a51c1c792e1a83d986077ce97.tsv",
+                "launcher/core.py", "launcher/nup.py", "launcher/tests/test_nup.py",
+                "runtime/nvn/vk/vk_dev.c", "runtime/nvn/vk/vk_internal.h",
+                "runtime/nvn/vk/vk_submit.c", "runtime/nvn/vk/vk_submit.h", "runtime/nvn/vk/vk_sequence.inc", "runtime/nvn/vk/vk_multi.inc", "runtime/nvn/vk/vk_tex_worker.inc",
+                "runtime/nvn/vk/vk_present.c", "runtime/nvn/vk/vk_defer.c", "runtime/svc_fs.c",
+                "runtime/nvn/gfx/nvn_dirty.h", "runtime/nvn/gfx/nvn_dirty.c", "runtime/nvn/gfx/nvn_texio.c",
+                "runtime/nvn/s2tex/s2tex.c", "runtime/nvn/hle_nvn.c",
+                "runtime/gamepad_win32.h", "runtime/gamepad_win32.c",
+                "runtime/backend_win32.c", "runtime/orbitals_buttons.h", "runtime/orbitals_buttons.c",
+                "runtime/orbitals_buttons_internal.h", "runtime/nvn/vk/vk_tex.c", "runtime/nvn/vk/vk_tex.h",
+                "runtime/nvn/vk/gfx_vk.c", "runtime/nvn/vk/vk_mem.c", "runtime/nvn/vk/vk_mem.h", "runtime/nvn/vk/vk_replay.c", "docs/BUTTON_LAYOUT.md"}:
+            raise SystemExit("Expected Liftoff-Dev " + REV + " plus the Windows compatibility changes.")
+        paths = git("-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", REV).splitlines()
+        paths = public_paths(set(paths) | EXTRA_SOURCES)
+        listing.write_text("\n".join(paths) + "\n", encoding="utf-8")
+    paths = listing.read_text(encoding="utf-8").splitlines()
+    if paths != public_paths(set(paths)) or not EXTRA_SOURCES.issubset(paths):
+        raise ValueError("Check kit-files.txt for excluded, duplicate or missing files.")
+    compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    with tempfile.TemporaryDirectory(dir=TOOLS) as temp:
+        # Both drawings come from the source, without external assets.
+        plate = Path(temp) / "plate.exe"
+        subprocess.run([compiler, "/nologo", "/platform:x64", "/optimize+", "/codepage:65001",
+                        "/define:PLANET_PLATE", "/out:"+str(plate), "/reference:System.Drawing.dll",
+                        TOOLS/"WitchPixels.cs"], check=True)
+        subprocess.run([plate, TOOLS / "art/hex3lune.png"], check=True)
+        draw = Path(temp) / "draw.exe"
+        subprocess.run([compiler, "/nologo", "/platform:x64", "/optimize+", "/out:"+str(draw),
+                        "/reference:System.Drawing.dll", TOOLS/"PadDrawing.cs"], check=True)
+        subprocess.run([draw, TOOLS / "art"], check=True)
+        archive = Path(temp) / "kit.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as z:
+            for name in paths:
+                path = (KIT / name).resolve(strict=True)
+                if (not path.is_relative_to(KIT) or path.suffix.lower() in (".nup", ".nca", ".xci", ".exe")
+                        or name.split("/")[0] in ("build", "games", "python", "gcc", "portable-data", ".git")
+                        or "Orbitals_code" in name):
+                    raise ValueError(name)
+                audit_file(name, path)
+                z.write(path, "Liftoff-Dev/" + name)
+            runtime = KIT / "bin/runtime_win64_win32.exe"
+            if not runtime.is_file():
+                raise FileNotFoundError("Prepare bin/runtime_win64_win32.exe before creating the installer.")
+            subprocess.run([sys.executable, "-B", "switchrecomp.py",
+                            "--check-runtime", str(runtime)], cwd=KIT, check=True)
+            data = runtime.read_bytes()
+            if not all(token in data for token in (b"left a Windows mapping",b"SWR_LAN_WAIT_WORLD",
+                                                   b"NXRT_VK_DESC_FAST", b"SWR_BUTTON_LAYOUT", b"pad art: loaded",
+                                                   b"NXRT_VK_FLICKER", b"NXRT_VK_DEFER_FAST",
+                                                   b"NXRT_VK_DESC_STREAM", b"NXRT_VK_TEX_REVISION",
+                                                   b"range_revision:", b"SWR_ROMFS_READAHEAD",
+                                                   b"NXRT_VK_BIND_PAGES", b"NXRT_VK_STAGING_CACHED",
+                                                   b"dynamic buffer image:", b"SWR_INPUT_POLL_HZ",
+                                                   b"replay_plan", b"NXRT_VK_DRAW_CACHE",
+                                                   b"acquire_pace", b"NXRT_VK_TEX_DIRECT", b"NXRT_VK_MIP_REUSE",
+                                                   b"NXRT_VK_SEQUENCE", b"NXRT_VK_TARGET_WAKE",
+                                                   b"NXRT_VK_BIND_PLAN", b"NXRT_VK_MEM_PLAN",
+                                                   b"NXRT_VK_FENCE_SLOTS", b"SWR_PC_PROFILE", b"NXRT_VK_SUBMIT_WAKE",
+                                                   b"NXRT_VK_PARALLEL", b"NXRT_VK_UPLOAD_QUEUE")):
+                raise ValueError("Rebuild the Windows runtime with the included changes.")
+            if (b"NXRT_VK_TEX_WORKER" not in data or b"NXRT_VK_MULTI" not in data
+                    or b"NXRT_VK_TEXIO_LEVEL" not in data or b"texio_test enabled" in data
+                    or b"PGO: renderer profile dumped" in data):
+                raise ValueError("Rebuild the release renderer before packaging.")
+            if b"SWR_TEST_PAD1" in data or b"Orbitals SDL virtual fixture" in data:
+                raise ValueError("A controller test runtime must not be distributed.")
+            z.write(runtime,"Liftoff-Dev/bin/runtime_win64_win32.exe")
+            for name in SOURCES:
+                audit_file("OrbTools/" + name, TOOLS / name)
+                z.write(TOOLS / name, "OrbTools/" + name)
+            for name,expected in COMPONENTS.items():
+                path = TOOLS / name
+                if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                    raise ValueError(f"Unverified dependency {name}")
+                z.write(path,"OrbTools/" + name,compress_type=zipfile.ZIP_STORED)
+        # On Windows ZipInfo.from_file retains a native path in orig_filename.
+        # Validate the actual names from the serialized central directory.
+        with zipfile.ZipFile(archive, "a", zipfile.ZIP_DEFLATED, compresslevel=5) as z:
+            import maintenance
+            maintenance.add_manifest(z)
+        output = BASE / "Hex3lune's Witchware.exe"
+        ico = TOOLS / "art/discord/witchware.ico"
+        examples = Path(temp) / "Activities.tsv"
+        activity_data(examples)
+        subprocess.run([compiler, "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
+                        "/codepage:65001", "/out:" + str(output), "/win32icon:" + str(ico),
+                        "/win32manifest:" + str(TOOLS / "app.manifest"),
+                        "/resource:" + str(archive) + ",Kit.zip", "/reference:System.IO.Compression.dll", "/reference:System.Security.dll",
+                        "/reference:System.Windows.Forms.dll", "/reference:System.Web.Extensions.dll", "/reference:System.Drawing.dll",
+                        "/resource:" + str(TOOLS / "art/discord/witchware.png") + ",Witchware.png",
+                        "/resource:" + str(TOOLS / "art/orbitals-cover.png") + ",OrbitalsCover.png",
+                        "/resource:" + str(examples) + ",Activities.tsv",
+                        str(TOOLS / "OrbitalsPC.cs"), str(TOOLS / "Library.cs"), str(TOOLS / "DiscordRpc.cs"), str(TOOLS / "WitchPresence.cs"),
+                        str(TOOLS / "HexTheme.cs"), str(TOOLS / "FpsView.cs"), str(TOOLS / "Activation.cs"), str(TOOLS / "ActivationWindow.cs"), str(TOOLS / "Advisor.cs"), str(TOOLS / "IncidentBook.cs"), str(TOOLS / "InstallProgress.cs"), str(TOOLS / "Service.cs"),
+                        str(TOOLS / "Resume.cs"),str(TOOLS / "Recovery.cs"),
+                        str(TOOLS / "Atmosphere.cs"), str(TOOLS / "WitchPixels.cs"), str(TOOLS / "AtelierInput.cs"),
+                        str(TOOLS / "ReleaseDesk.cs"),str(TOOLS / "SelfUpdate.cs"),str(TOOLS / "DesktopShortcut.cs"),str(TOOLS / "GameLocations.cs"),str(TOOLS / "Adventures.cs"), str(TOOLS / "GameOptions.cs"),
+                        str(TOOLS / "Uninstall.cs"),str(TOOLS / "ModDesk.cs"),str(TOOLS / "SaveDesk.cs")], check=True)
+        print(output, output.stat().st_size, hashlib.sha256(output.read_bytes()).hexdigest())
+
+
+if __name__ == "__main__":
+    main()

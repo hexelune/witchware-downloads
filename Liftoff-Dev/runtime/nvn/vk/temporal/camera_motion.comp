@@ -1,0 +1,36 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D scene_depth;
+layout(set = 0, binding = 1, rg32f) uniform writeonly image2D motion;
+
+layout(push_constant) uniform View {
+    // Both clip spaces include the camera's jitter. Vulkan depth stays in [0, 1].
+    mat4 current_to_previous_clip;
+    ivec2 origin;
+    ivec2 extent;
+    vec4 jitter_pixels; // current.xy, previous.zw in each view's top-left pixel coordinates
+} view;
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, view.extent))) return;
+    ivec2 atlas_pixel = view.origin + pixel;
+    float depth = texelFetch(scene_depth, atlas_pixel, 0).r;
+    vec2 mv = vec2(0.0);
+    // Zero is the clear value for the reversed depth input.
+    if (depth > 0.0 && depth <= 1.0) {
+        vec2 current = vec2(pixel) + 0.5;
+        // The game uses a negative Vulkan viewport height.
+        vec2 ndc = current * (vec2(2.0, -2.0) / view.extent) + vec2(-1.0, 1.0);
+        vec4 previous = view.current_to_previous_clip * vec4(ndc, depth, 1.0);
+        if (previous.w > 0.0) {
+            vec2 previous_ndc = previous.xy / previous.w;
+            vec2 previous_pixel = (previous_ndc * vec2(0.5, -0.5) + 0.5) * view.extent;
+            vec2 displacement = previous_pixel - current + view.jitter_pixels.xy - view.jitter_pixels.zw;
+            if (!any(isnan(displacement)) && !any(isinf(displacement))) mv = displacement;
+        }
+    }
+    imageStore(motion, atlas_pixel, vec4(mv, 0.0, 0.0));
+}

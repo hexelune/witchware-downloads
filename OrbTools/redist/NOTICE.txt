@@ -1,0 +1,28 @@
+Third-party components for the Windows launcher
+
+The original Liftoff distribution includes its notices in Liftoff-Dev/NOTICE.txt.
+The custom launcher sources in OrbTools are distributed under AGPL-3.0 with
+the additional SwitchRecomp by MZ Labs terms in that file. Third-party software
+retains its own terms. See the unmodified archives for full license notices.
+
+libdatachannel 0.25.0 (MPL-2.0), Paul-Louis Ageneau and contributors
+https://github.com/paullouisageneau/libdatachannel/tree/v0.25.0
+The unmodified Windows x64 DLL and third-party notices are in OrbTools/rtc.
+Source of the corresponding release including submodule references
+https://github.com/paullouisageneau/libdatachannel/releases/tag/v0.25.0
+
+Powzix ooz kraken.cpp, Copyright (C) 2016 Powzix, GPL-3.0-or-later.
+https://github.com/powzix/ooz/blob/05038060aa68f9187ae9923b2388ca8db40e58d1/kraken.cpp
+Complete decoder source included, built locally by tools/nxshader/nxs_kraken.py.
+
+CPython 3.14.9 for Windows, Python Software Foundation
+https://www.nuget.org/packages/python/3.14.9
+Microsoft .NET Runtime 10.0.15 x64
+https://dotnet.microsoft.com/download/dotnet/10.0
+Microsoft Visual C++ Redistributable x64 (original signed installer)
+https://aka.ms/vc14/vc_redist.x64.exe
+SDL 3.4.16, Sam Lantinga and contributors
+https://github.com/libsdl-org/SDL/releases/tag/release-3.4.16
+SPIRV-Tools 2026.4, Khronos Group, Apache-2.0
+https://github.com/KhronosGroup/SPIRV-Tools
+The package includes the license in info/licenses/LICENSE.

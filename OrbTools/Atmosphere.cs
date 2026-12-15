@@ -1,0 +1,468 @@
+// Hex3lune's Witchware. AGPL-3.0, see Liftoff-Dev/NOTICE.txt.
+using System;
+using System.Drawing;
+
+using System.IO;
+using System.Media;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+
+internal sealed partial class OrbitalsPC {
+    Panel playHub,netPane,systemPage,soundPage;
+    Key hubProfile,hubPad,hubHistory,hubLaunch,hubRepeat,hubLevels,atmosphereButton,releaseButton;
+    Tab soundTab,systemTab;
+    CheckBox atmosphereCheck;
+    bool atmosphere=true,inGame;
+    static readonly string[] allowedModes={"offline","web-host","web-join","host","join"};
+    static readonly string[] modeNames={"Локально","Ведущий в интернете","Вход через интернет","Ведущий в LAN","Вход по LAN"};
+    string lastMode="";
+    int portraitResult=-1,forcedPose=-1,lastPose=-1,skyTheme,glow,catTicks;
+    readonly Bitmap[] portraits=new Bitmap[10];
+    const int PortraitLeft=0, PortraitTop=0;
+    Timer stars;
+    SoundPlayer purr;
+    MemoryStream sound;
+    Cursor wand;
+    IntPtr wandHandle;
+    const string StyleFile=".witchware-atelier.txt";
+    const string ModeFile=".witchware-play.txt";
+
+    static string ReadAtelier(string name) {
+        try {
+            string path=Path.Combine(name==StyleFile?LauncherDirectory:Root,name);
+            CheckRecoveryPath(path);
+            if(File.Exists(path) && new FileInfo(path).Length<80)return File.ReadAllText(path).Trim();
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        return "";
+    }
+    bool WriteAtelier(string name,string value) {
+        if(preview)return true;
+        string path=Path.Combine(name==StyleFile?LauncherDirectory:Root,name),temp=path+"."+Guid.NewGuid().ToString("N");
+        try {
+            CheckRecoveryPath(path);
+            using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            using(var w=new StreamWriter(file))w.Write(value);
+            if(File.Exists(path))File.Replace(temp,path,null);
+            else File.Move(temp,path);
+            return true;
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        try { File.Delete(temp); }catch(IOException){}catch(UnauthorizedAccessException){}
+        return false;
+    }
+    void RememberMode(){
+        if(Array.IndexOf(allowedModes,action)<0 || action==lastMode)return;
+        lastMode=action;
+        WriteAtelier(ModeFile,lastMode);
+    }
+    void RepeatMode(){
+        if(working || !home.Visible || !playHub.Visible || Array.IndexOf(allowedModes,lastMode)<0)return;
+        if(lastMode!="offline"){
+            online.Checked=lastMode.StartsWith("web-",StringComparison.Ordinal);
+            localNet.Checked=!online.Checked;
+        }
+        Run(lastMode);
+    }
+    void BuildHub() {
+        atmosphereButton=Btn(this,"",AreaX,3,155,32,Ink,()=>SetAtmosphere(!atmosphere),"shaders");
+        atmosphereButton.Utility=true;
+        atmosphereButton.Font=new Font("Segoe UI Semibold",13,GraphicsUnit.Pixel);
+        tips.SetToolTip(atmosphereButton,"Переключить оформление, волшебный курсор и звуки ателье");
+        atmosphereButton.Text=atmosphere?"Атмосфера  ·  вкл":"Атмосфера  ·  выкл";
+        string versionLabel=LocalReleaseTag.Substring(LocalReleaseTag.LastIndexOf('-')+1);
+        releaseButton=Btn(this,"Обновления   ·   "+versionLabel,AreaX+219,3,179,32,Ink,ShowReleaseDesk);
+        releaseButton.Font=atmosphereButton.Font;
+        releaseButton.Utility=true;
+        tips.SetToolTip(releaseButton,"Проверить выпуски WitchWare на GitHub");
+        library.VisibleChanged+=delegate{releaseButton.Visible=atmosphereButton.Visible=library.Visible;};
+        releaseButton.Visible=atmosphereButton.Visible=library.Visible;
+        playHub=new Panel {Bounds=home.ClientRectangle,BackColor=Ink,Visible=false};
+        home.Controls.Add(playHub);
+        playHub.Paint+=delegate(object sender,PaintEventArgs e) {
+            var g=e.Graphics;
+            var art=orbitalsTile.Art;
+            if(art!=null){
+                int h=Math.Min(170,art.Height);
+                g.DrawImage(art,new Rectangle(4,0,448,h),0,(art.Height-h)/2,448,h,GraphicsUnit.Pixel);
+                for(int i=0;i<3;i++){
+                    int w=9-3*i;
+                    Fill(g,Ink,4,i*3,w,3); Fill(g,Ink,452-w,i*3,w,3);
+                    Fill(g,Ink,4,h-3-i*3,w,3); Fill(g,Ink,452-w,h-3-i*3,w,3);
+                }
+            }
+            Fill(g,Edge,0,315,AreaW,1);
+        };
+        hubLaunch=Btn(playHub,"Играть локально",0,226,222,53,Ice,()=>Run("offline"),"offline");
+        Btn(playHub,"Играть по сети",234,226,222,53,PanelColor,NetworkPage,"web");
+        hubHistory=Btn(playHub,"История",0,175,AreaW,42,Ink,ShowAdventures,"guide");
+        hubHistory.Utility=true;
+        hubHistory.Font=new Font("Segoe UI Semibold",14,GraphicsUnit.Pixel);
+        tips.SetToolTip(hubHistory,"История приключений, время в игре и разбор производительности");
+        hubProfile=Btn(playHub,"",0,320,222,40,Ink,OpenOptions,"screen");
+        hubPad=Btn(playHub,"",234,320,222,40,Ink,delegate {OpenOptions();if(options.Visible)inputTab.Checked=true;},"offline");
+        hubProfile.Utility=hubPad.Utility=true;
+        hubRepeat=Btn(playHub,"",0,280,AreaW,33,Ink,RepeatMode,"join");
+        hubRepeat.Utility=true;
+        hubRepeat.Font=new Font("Segoe UI Semibold",14,GraphicsUnit.Pixel);
+        hubLevels=Btn(playHub,"Тест уровней",299,280,157,33,Ink,OpenLevels,"levels");
+        hubLevels.MouseDown+=delegate(object sender,MouseEventArgs e) {
+            if(e.Button!=MouseButtons.Left)return;
+            var p=hubLevels.PointToScreen(e.Location);
+            var size=SystemInformation.DoubleClickSize;
+            levelClickArea=new Rectangle(p.X-size.Width/2,p.Y-size.Height/2,size.Width,size.Height);
+            levelClickAt=Environment.TickCount;
+        };
+        hubLevels.Font=hubRepeat.Font;
+        hubLevels.Utility=true;
+        tips.SetToolTip(hubRepeat,"Запустить последний режим заново. Коды и адреса не сохраняются.");
+        tips.SetToolTip(hubPad,"Подсказки кнопок и проверка геймпада по F8");
+        AtelierInputChanged+=delegate{RefreshPortrait();UpdatePadLabel();};
+    }
+    Tab OptionTab(string text,int x,int width){
+        var b=new Tab{Text=text,Bounds=new Rectangle(x,0,width,43),BackColor=Ink,Cursor=Cursors.Hand,
+            Font=new Font("Segoe UI Semibold",15,GraphicsUnit.Pixel)};
+        options.Controls.Add(b);
+        return b;
+    }
+    void ShowHub(){
+        netPane.Visible=false;
+        playHub.Visible=true;
+        hint.Parent=home;
+        hint.SetBounds(0,362,AreaW,43);
+        hint.Text="";
+        hint.BringToFront();
+        hubLevels.Visible=localPlay.Width<AreaW;
+        int idx=Array.IndexOf(allowedModes,lastMode);
+        hubRepeat.Visible=idx>=0;
+        hubRepeat.Width=hubLevels.Visible?292:AreaW;
+        hubRepeat.Text=idx>=0?"Снова  ·  "+modeNames[idx]:"";
+        string summary=AdventureSummary();
+        hubHistory.Text=adventures.Count>0?"История   ·   "+summary:"История приключений";
+        hubProfile.Text=(preset.SelectedIndex==1?"Слабый ПК  ·  1080p":"Мощный ПК  ·  "+ReadSettings().Resolution+"p");
+        title.Text="Orbitals";
+        UpdatePadLabel();
+        if(portraitResult==7)portraitResult=-1;
+        RefreshPortrait();
+        hubLaunch.Select();
+    }
+    void UpdatePadLabel(){
+        if(playHub==null)return;
+        string brand=AtelierPadBrand();
+        string pad=brand=="playstation"?"DualSense / PS":brand=="xbox"?"Xbox":brand=="nintendo"?"Nintendo":"Геймпад";
+        hubPad.Text=buttons.SelectedIndex<=0?pad+"  ·  Авто":PadModes[buttons.SelectedIndex];
+        if(!playHub.Visible || !home.Visible || (hint.Text!="" && hint.Tag as string!=hint.Text))return;
+        hint.Text=!AtelierPadActive()?"":(brand=="playstation"?"×  Выбрать     ○  Назад     ·     Options  Проверка":
+             "A  Выбрать     B  Назад     ·     "+(brand=="nintendo"?"+":"Start")+"  Проверка");
+        hint.Tag=hint.Text;
+    }
+    void NetworkPage(){
+        if(working || !home.Visible)return;
+        playHub.Visible=false;
+        netPane.Visible=true;
+        title.Text="Игра по сети";
+        hint.SetBounds(0,57,AreaW,56);
+        hint.BringToFront();
+        HomeHint();
+        (online.Checked?online:localNet).Select();
+    }
+    void CompatibilityLine(string raw){
+        if(!working || action==null || !(action.EndsWith("host") || action.EndsWith("join")) || raw.Length>140)return;
+        var a=raw.Split(' ');
+        if(a.Length!=8)return;
+        for(int i=2;i<8;i++){
+            if(a[i]=="-")continue;
+            string pattern=i%3==2?@"\A[0-9]{1,4}(\.[0-9]{1,4}){1,3}\z":i%3==0?@"\A[0-9a-f]{12}\z":@"\A[0-9]{1,5}\z";
+            if(!System.Text.RegularExpressions.Regex.IsMatch(a[i],pattern))return;
+        }
+        string msg;
+        switch(a[1]){
+            case "checking":msg="Сверяю версии игры и сетевого протокола…";break;
+            case "ok":msg="Версии совпадают. Orbitals "+a[2]+"  ·  ORB/"+a[4];break;
+            case "different":msg="Сборки или моды различаются. Перед игрой сверьте версии и включённые моды.";break;
+            case "unknown":msg="Не удалось сверить версии. Проверьте, что у обоих установлена одна версия игры.";break;
+            case "conflict":msg="Несовместимые версии. У вас "+a[2]+" (ORB/"+a[4]+"), у напарника "+a[5]+" (ORB/"+a[7]+"). Обновите игру и лаунчер.";break;
+            default:return;
+        }
+        Line(msg);
+        if(a[1]=="different")hint.Text=msg;
+        if(a[1]=="conflict")hint.Text="Связь остановлена до запуска игры. Сравните версии в журнале и обновите отстающий компьютер.";
+        else if(a[1]=="ok" && !answer.Visible && !copy.Visible && !submit.Visible)
+            hint.Text="Дождитесь кода комнаты. Перед запуском игры сверьте шесть цифр с напарником.";
+    }
+
+    static int SkyTheme(DateTime now){
+        int light=now.Hour<7 || now.Hour>=22?0:now.Hour<17?1:2;
+        int season=now.Month==12 || now.Month==1?1:now.Month==10?2:
+                   now.Month==4 || now.Month==5?3:now.Month>=6 && now.Month<=8?4:0;
+        return season*3+light;
+    }
+    static void Season(Graphics g,int season){
+        if(season==0)return;
+        var random=new Random(371);
+        for(int i=0;i<12;i++){
+            int x=(i%2==0?12:330)+random.Next(46),y=125+i*22+random.Next(17);
+            if(season==1)BitmapGlyph(g,"..#../#.#.#/.###./#####/.###./#.#.#/..#..",x,y,1,H(0xbab9ec));
+            if(season==2)BitmapGlyph(g,".#.....#./.##...##./#########/.#######./..#####../....#....",x,y,2,H(0xe38d68));
+            if(season==3)BitmapGlyph(g,".##./####/####/.##.",x,y,2,Blush);
+            if(season==4)Star(g,x,y,4,Gold);
+        }
+    }
+    void LoadAtelier(){
+        atmosphere=ReadAtelier(StyleFile)!="off";
+        WatchCursor(this);
+        lastMode=ReadAtelier(ModeFile);
+        skyTheme=atmosphere?SkyTheme(DateTime.Now):0;
+        // Render each planet palette once on first use, then reuse it.
+        stars=new Timer {Interval=360};
+        stars.Tick+=delegate{
+            if(!EffectsActive()){SyncAtmosphere();return;}
+            glow=(glow+1)%12;
+            if(catTicks>0 && --catTicks==0)Invalidate(new Rectangle(0,112,Split,48));
+            if(glow==0)UpdateSky();
+            Invalidate(new Rectangle(119,140,36,37));
+            Invalidate(new Rectangle(329,173,42,45));
+        };
+        Activated+=delegate{SyncAtmosphere();};
+        Deactivate+=delegate{StopEffects();};
+        Resize+=delegate{SyncAtmosphere();};
+    }
+    void UpdateSky(){
+        int key=atmosphere?SkyTheme(DateTime.Now):0;
+        if(key==skyTheme || libraryScene==null)return;
+        skyTheme=key;
+        scene.Dispose();libraryScene.Dispose();
+        scene=Scene();libraryScene=Scene(true);
+        Invalidate(new Rectangle(0,0,Split,BottomY));
+    }
+    int Pose(){
+        if(preview && forcedPose>=0)return forcedPose;
+        if(working){
+            if(action=="prepare" || ((action=="install" || preparingForPlay) &&
+                (atelierKey=="install_compile" || atelierKey.StartsWith("install_shader",StringComparison.Ordinal))))return 4;
+            if(action=="install" || preparingForPlay || action=="repair" || action=="update")return 3;
+            if(presenceMode=="host" || presenceMode=="join")return 6;
+            if(action!=null && (action.EndsWith("host") || action.EndsWith("join")))return 5;
+        }
+        if(!working && atelierKey=="familiar")return 8;
+        if(portraitResult>=0)return portraitResult;
+        if(setup!=null && setup.Visible)return 3;
+        string pad=AtelierPadBrand();
+        return pad=="playstation"?1:pad=="nintendo"?2:pad=="xbox"?0:9;
+    }
+    void RefreshPortrait(){
+        int next=Pose();
+        if(next==lastPose)return;
+        lastPose=next;
+        Invalidate(new Rectangle(0,112,Split,BottomY-112));
+    }
+    void DrawPortrait(Graphics g){
+        int state=Pose();
+        var portrait=portraits[state] ?? (portraits[state]=WitchPixels.Draw(state));
+        g.DrawImageUnscaled(portrait,PortraitLeft,PortraitTop);
+        if(stars!=null && stars.Enabled){
+            Star(g,136,157,4+Math.Abs(glow-6),Pale);
+            Star(g,350,196,8-Math.Abs(glow-6),Gold);
+        }
+        if(catTicks>0){
+            Tile(g,Edge,77,118,240,35,6);Tile(g,Footer,78,119,238,33,5);
+            TextRenderer.DrawText(g,"Мур-р-р… С тобой уютнее.",Font,new Rectangle(78,119,238,32),Gold,Mid|TextFormatFlags.HorizontalCenter);
+        }
+    }
+    void SetAtmosphere(bool enabled){
+        if(atmosphere==enabled)return;
+        atmosphere=enabled;
+        atmosphereButton.Text=enabled?"Атмосфера  ·  вкл":"Атмосфера  ·  выкл";
+        if(!WriteAtelier(StyleFile,enabled?"on":"off"))
+            MessageBox.Show(this,"Параметр ателье изменён до закрытия окна. Не удалось сохранить его в папке лаунчера.",Brand);
+        UpdateSky();
+        SyncAtmosphere();
+        RefreshPointer();
+    }
+    void SetInGame(bool value){
+        inGame=value;
+        if(atelierTimer!=null)atelierTimer.Enabled=!value;
+        PauseAtelierInput(value);
+        SyncAtmosphere();
+    }
+    bool EffectsActive(){
+        return atmosphere && !preview && !inGame && !IsDisposed && !Disposing && Visible && ContainsFocus && WindowState!=FormWindowState.Minimized;
+    }
+    void SyncAtmosphere(){
+        if(stars==null)return;
+        if(!EffectsActive()){StopEffects();return;}
+        UpdateSky();
+        stars.Start();
+    }
+    void StopEffects(){
+        if(stars!=null)stars.Stop();
+        if(catTicks>0){
+            catTicks=0;
+            if(purr!=null)purr.Stop();
+            Invalidate(new Rectangle(0,112,Split,48));
+        }
+    }
+    bool CatAt(Point p){
+        if(!atmosphere || inGame)return false;
+        var bounds=WitchPixels.CatBounds(Pose());
+        bounds.Offset(PortraitLeft,PortraitTop);
+        return bounds.Contains(p);
+    }
+    protected override void OnMouseDown(MouseEventArgs e){
+        base.OnMouseDown(e);
+        if(e.Button!=MouseButtons.Left || !CatAt(e.Location))return;
+        if(atelierKey=="familiar")UpdateAtelier(false);
+        if(preview || catTicks>5)return;
+        SyncAtmosphere();
+        if(!stars.Enabled)return;
+        catTicks=7;
+        Invalidate(new Rectangle(0,112,Split,48));
+        try{
+            if(purr==null){sound=PurrClip();purr=new SoundPlayer(sound);}
+            purr.Play();
+        }catch(InvalidOperationException){}catch(IOException){}catch(TimeoutException){}
+    }
+    static MemoryStream PurrClip(){
+        const int sr=16000,n=12320;
+        var data=new MemoryStream();
+        using(var w=new BinaryWriter(data,Encoding.ASCII,true)){
+            w.Write(Encoding.ASCII.GetBytes("RIFF"));w.Write(36+n*2);
+            w.Write(Encoding.ASCII.GetBytes("WAVEfmt "));w.Write(16);w.Write((short)1);
+            w.Write((short)1);w.Write(sr);w.Write(sr*2);w.Write((short)2);w.Write((short)16);
+            w.Write(Encoding.ASCII.GetBytes("data"));w.Write(n*2);
+            var rnd=new Random(18);
+            double f=0,air=0;
+            for(int i=0;i<n;i++){
+                double t=(double)i/sr;
+                f+=2*Math.PI*(24.5+2.2*Math.Sin(8*t))/sr;
+                air=.84*air+.16*(rnd.NextDouble()*2-1);
+                double env=Math.Sin(Math.PI*i/n)*(.58+.42*Math.Cos(f));
+                w.Write((short)(env*(1800*Math.Sin(5*f)+900*Math.Sin(7*f)+2700*air)));
+            }
+        }
+        data.Position=0;return data;
+    }
+    [StructLayout(LayoutKind.Sequential)]struct IconInfo { public int Icon,X,Y; public IntPtr Mask,Color; }
+    [DllImport("user32.dll")]static extern bool GetIconInfo(IntPtr icon,out IconInfo info);
+    [DllImport("user32.dll")]static extern IntPtr CreateIconIndirect(ref IconInfo info);
+    [DllImport("user32.dll")]static extern bool DestroyCursor(IntPtr cursor);
+    [DllImport("user32.dll")]static extern bool DestroyIcon(IntPtr icon);
+    [DllImport("gdi32.dll")]static extern bool DeleteObject(IntPtr obj);
+
+    // The parent loses focus to its own modal forms. Stop the animations then,
+    // but choose the pointer for each launcher HWND independently of focus.
+    readonly ConditionalWeakTable<Control,WandWindow> wandWindows=new ConditionalWeakTable<Control,WandWindow>();
+    void WatchCursor(Control c) {
+        WandWindow existing;
+        if(wandWindows.TryGetValue(c,out existing))return;
+        wandWindows.Add(c,new WandWindow(this,c));
+        c.ControlAdded+=delegate(object sender,ControlEventArgs e){WatchCursor(e.Control);};
+        foreach(Control child in c.Controls)WatchCursor(child);
+    }
+    Cursor PointerFor(Control c) {
+        // inGame also covers room setup and shader preparation. The game
+        // window itself never registers a WandWindow.
+        if(!atmosphere || preview || IsDisposed || Disposing)return null;
+        var key=c as Key;
+        if(key!=null && key.Caption)return Cursors.Default;
+        if(wand==null)MakeWand();
+        return wand;
+    }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    void RefreshPointer() {
+        // A click can toggle the setting without moving the mouse. Do not
+        // change another window's pointer if focus already passed to the game.
+        if(preview || !ContainsFocus || !Visible)return;
+        var c=Control.FromHandle(WindowFromPoint(Control.MousePosition));
+        if(c!=null && c.FindForm()==this)Cursor.Current=PointerFor(c)??c.Cursor;
+    }
+    sealed class WandWindow : NativeWindow {
+        readonly OrbitalsPC app;
+        readonly Control control;
+        WandWindow popup;
+        [StructLayout(LayoutKind.Sequential)] struct ComboInfo {
+            public int Size;
+            public Rectangle Item,Button;
+            public int State;
+            public IntPtr Combo,Edit,List;
+        }
+        [DllImport("user32.dll")] static extern bool GetComboBoxInfo(IntPtr combo,ref ComboInfo info);
+        internal WandWindow(OrbitalsPC owner,Control target,bool list=false) {
+            app=owner;control=target;
+            if(list)return;
+            control.HandleCreated+=delegate{Attach();};
+            control.HandleDestroyed+=delegate{
+                if(popup!=null && popup.Handle!=IntPtr.Zero)popup.ReleaseHandle();
+                if(Handle!=IntPtr.Zero)ReleaseHandle();
+            };
+            if(control is ComboBox)((ComboBox)control).DropDown+=delegate{AttachList();};
+            if(control.IsHandleCreated)Attach();
+        }
+        void Attach() {
+            AssignHandle(control.Handle);
+            if(control is ComboBox)AttachList();
+        }
+        void AttachList() {
+            // A dropdown list is a separate native popup, outside Controls.
+            var info=new ComboInfo{Size=Marshal.SizeOf(typeof(ComboInfo))};
+            if(!GetComboBoxInfo(Handle,ref info) || info.List==IntPtr.Zero || info.List==Handle)return;
+            if(popup==null)popup=new WandWindow(app,control,true);
+            if(popup.Handle==info.List)return;
+            if(popup.Handle!=IntPtr.Zero)popup.ReleaseHandle();
+            popup.AssignHandle(info.List);
+        }
+        protected override void WndProc(ref Message m) {
+            // WM_SETCURSOR is sent directly, bypassing WinForms message filters.
+            // Include the draggable artwork, but never handle a foreign HWND.
+            if(m.Msg==0x20 && m.WParam==Handle) {
+                var cursor=app.PointerFor(control);
+                if(cursor!=null) {
+                    Cursor.Current=cursor;
+                    m.Result=(IntPtr)1;
+                    return;
+                }
+            }
+            base.WndProc(ref m);
+        }
+    }
+
+    void MakeWand(){
+        using(var b=new Bitmap(32,32)){
+            using(var g=Graphics.FromImage(b)){
+                for(int i=0;i<10;i++)Fill(g,Ink,7+i*2,7+i*2,6,6);
+                for(int i=0;i<10;i++)Fill(g,i%3==0?Ice:Lilac,8+i*2,8+i*2,3,3);
+                Star(g,7,7,7,Ink);Star(g,7,7,6,Gold);Star(g,7,7,3,Pale);
+                Star(g,21,5,3,Blush);
+            }
+            IntPtr h=b.GetHicon();
+            try{
+                IconInfo info;
+                if(!GetIconInfo(h,out info))return;
+                try{
+                    info.Icon=0;info.X=info.Y=6;
+                    wandHandle=CreateIconIndirect(ref info);
+                    if(wandHandle!=IntPtr.Zero)wand=new Cursor(wandHandle);
+                } finally {DeleteObject(info.Mask);DeleteObject(info.Color);}
+            } finally {DestroyIcon(h);}
+        }
+    }
+    void DisposeAtelier(){
+        StopAtelierInput();
+        StopEffects();
+        if(stars!=null){stars.Dispose();stars=null;}
+        if(purr!=null){purr.Dispose();purr=null;}
+        if(sound!=null){sound.Dispose();sound=null;}
+        if(wand!=null){
+            var active=Cursor.Current;
+            if(active!=null && active.Handle==wandHandle)Cursor.Current=Cursors.Default;
+            wand.Dispose();wand=null;
+        }
+        if(wandHandle!=IntPtr.Zero){DestroyCursor(wandHandle);wandHandle=IntPtr.Zero;}
+        for(int i=0;i<portraits.Length;i++)if(portraits[i]!=null){portraits[i].Dispose();portraits[i]=null;}
+    }
+    void PreviewAtelier(){
+        if(!preview)return;
+        for(int i=0;i<portraits.Length;i++){forcedPose=i;Snapshot("pose-"+i);}
+        forcedPose=-1;
+    }
+}

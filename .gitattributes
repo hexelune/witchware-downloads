@@ -1,0 +1,4 @@
+* -text
+Liftoff-Dev/runtime/** linguist-vendored
+Liftoff-Dev/tool/** linguist-vendored
+Liftoff-Dev/tools/nxshader/xlate_bin/** linguist-vendored
