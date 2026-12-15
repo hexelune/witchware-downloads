@@ -1,5 +1,6 @@
 // Hex3lune's WitchWare. AGPL-3.0, see Liftoff-Dev/NOTICE.txt.
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.IO.Pipes;
 using System.Threading;
@@ -14,6 +15,34 @@ internal static class VirtualLanHost {
     [DllImport("kernel32.dll",SetLastError=true)]
     static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe,out uint id);
     public const string Mode="--witchware-game-adapter";
+
+    // Keep the one-byte handshake compatible with installed launchers. Only the
+    // fixed stage and an allowlisted Windows result cross the privilege boundary.
+    // Never pass a system message, address, interface name or file path.
+    internal enum Stage : byte {
+        Tables=5, AdapterExists=6, LocalAddress=7, SpecificRoute=8, CoveringRoute=9,
+        Interface=10, WrongInterface=11, SetMtu=12, ReadMtu=13, AddAddress=14,
+        AddressExists=15, ReadAddress=16, Duplicate=17, DadPending=18,
+        FindRoute=19, WrongRoute=20, CreateAdapter=21, StartSession=22,
+        MtuTimeout=23, AddressTimeout=24
+    }
+    internal sealed class SetupFailure : InvalidOperationException {
+        internal readonly Stage Step;
+        internal readonly uint Status;
+        internal SetupFailure(Stage step, uint status=0) { Step=step; Status=status; }
+    }
+    internal static byte FailureCode(Exception e) {
+        var failure=e as SetupFailure;
+        var native=e as Win32Exception;
+        uint status=failure!=null ? failure.Status : native!=null ? unchecked((uint)native.NativeErrorCode) : 0u;
+        if(e is UnauthorizedAccessException || status==5) return 2;
+        if(failure==null) return 4;
+        // Low five bits: stage. Upper bits: index into the fixed status list
+        // mirrored by _WINDOWS_CODES in virtual_lan.py.
+        uint[] codes={0,2,21,50,87,1168,1231,1237};
+        int index=Array.IndexOf(codes,status);
+        return (byte)((int)failure.Step | (Math.Max(0,index)<<5));
+    }
 
     public static int Run(string[] args) {
         uint pid;
@@ -42,17 +71,18 @@ internal static class VirtualLanHost {
             var handshake=stream.BeginRead(hello,0,1,null,null);
             if(!handshake.AsyncWaitHandle.WaitOne(6000) || stream.EndRead(handshake)!=1 ||
                hello[0]!=1 || !stream.IsMessageComplete)return 6;
+            bool started=false;
             try {
                 using(var device=new VirtualLanAdapter(profile.Local,profile.Remote)) {
                     var ready=new byte[]{1};
                     stream.Write(ready,0,1);
+                    started=true;
                     return Forward(stream,profile,device);
                 }
             } catch(Exception e) {
-                try {
-                    byte code=(byte)(e is UnauthorizedAccessException?2:e is InvalidOperationException?3:4);
-                    stream.Write(new byte[]{code},0,1);
-                } catch {}
+                if(!started) {
+                    try {stream.Write(new byte[]{FailureCode(e)},0,1);} catch(IOException) {}
+                }
                 return 7;
             }
         }

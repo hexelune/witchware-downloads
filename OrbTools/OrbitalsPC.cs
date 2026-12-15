@@ -716,6 +716,8 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             proc.StandardInput.WriteLine(reply);
             proc.StandardInput.Flush();
             if(reply=="!shown"){pairReceiptSent=true;return;}
+            if(transfer=="@iroh-invite" && RelayRoom && action=="web-join" && IsRoomCode(reply))
+                joiningPrint=RoomPrint(reply);
             submit.Visible = answer.Visible = false;
             answer.Clear();
             AcceptButton = null;
@@ -753,10 +755,25 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             AcknowledgePairScreen();
             return;
         }
-        if(line=="@room-reply" || line=="@pair-wait" || line=="@pair-ui"){
+        if(line.StartsWith("@room-",StringComparison.Ordinal)){
+            if(!working || !RelayRoom || roomCancelled || pairingFailed || preparingForPlay || lobbyReady)return;
+            bool host=action=="web-host";
+            if(line=="@room-reply" && !host && roomPhase=="search"){
+                RoomStep("reply");
+                line="Запрос на вход отправлен. Жду ответа ведущего.";
+            } else if(line=="@room-contact" && host && roomPhase=="invite"){
+                shareCode="";
+                RoomStep("contact");
+                line="Запрос напарника проверен. Проверяю доставку ответа.";
+            } else if(line=="@room-retry" && (roomPhase=="reply" || roomPhase=="contact" ||
+                      roomPhase=="retry" || (!host && roomPhase=="search"))){
+                RoomStep("retry");
+                line=host?"Повторное подключение. Проверяю доставку нового ответа.":"Повторное подключение. Снова запрашиваю ответ ведущего.";
+            } else return;
+        }
+        if(line=="@pair-wait" || line=="@pair-ui"){
             if(!working || !RelayRoom || roomCancelled || pairingFailed || preparingForPlay)return;
             if(line=="@pair-ui")AcknowledgePairScreen();
-            else if(line=="@room-reply" && action=="web-join" && roomPhase=="search")RoomStep("reply");
             else if(line=="@pair-wait" && action=="web-host" &&
                     (roomPhase=="invite" || roomPhase=="versions" || roomPhase=="search")){
                 shareCode="";
@@ -765,7 +782,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             return;
         }
         if(working && RelayRoom && !roomCancelled && line.StartsWith("Напарник подключён ",StringComparison.Ordinal)
-           && (roomPhase=="invite" || roomPhase=="search" || roomPhase=="reply")) {
+           && (roomPhase=="invite" || roomPhase=="search" || roomPhase=="reply" || roomPhase=="contact" || roomPhase=="retry")) {
             shareCode="";
             RoomStep("versions");
         }
@@ -880,6 +897,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
         }
         bool roomPrompt=line=="@invite" || line=="@response" || line=="@publicip" ||
             line=="@directinvite" || line=="@iroh-invite";
+        if(RelayRoom && line.StartsWith("@copy ") && roomPhase!="search" && roomPhase!="invite")return;
         if(line.StartsWith("@copy ") || line.StartsWith("@pair ") || roomPrompt || line=="@confirm" || line=="@join"){
             telemetry.Visible=false; request.Visible=true;
         }
@@ -980,6 +998,8 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             line = "Оба игрока подключены. Проверяю обмен пакетами через UDP…";
         }
         if (line.Contains("Game packets exchanged.")) {
+            if(working && !roomCancelled && RelayRoom && action=="web-join" && joiningPrint!=null)
+                finishedPrint=joiningPrint;
             cancel.Visible=false;
             bar.Visible=false;
             if(RelayRoom)RoomStep("start");
@@ -1165,17 +1185,11 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             back.Text = (level||what=="series") && HasLevelTests() ? "К уровням" : new[]{"backup","restore","check","repair"}.Contains(what) ? "К сервису" : Installed() ? "В меню" : "К установке";
             back.Visible = true;
             if(what!="install" && what!="prepare" && what!="fps" && !preparing)FinishSessionLog(ok,cancelled);
-            if(!ok && !cancelled && pairingFailed) {
-                title.Text="Нет соединения";
-                hint.Text=RelayRoom
-                    ? "Закройте предыдущую комнату на обоих ПК. Создайте новое приглашение. Можно поменяться ролями."
-                    : "Проверьте выбранный режим на обоих ПК. Для новой попытки понадобится новый код.";
-            }
+            // VirtualRoom depends on working, so use the mode passed to this run.
+            if(!ok && !cancelled && pairingFailed)ShowPairingFailure(virtualLan);
             if(!ok && !cancelled && webRouteFailed)ShowRoomFallback();
-            if((cancelled || (!ok && pairingFailed)) && RelayRoom && !preparing){
+            if((cancelled || (!ok && pairingFailed)) && RelayRoom && !preparing)
                 back.Text="К подключению";
-                if(!cancelled)hint.Text="Создайте новое приглашение. Старый код больше не подходит.";
-            }
             if (what=="fps") FinishPerformanceReport(ok);
             if (what=="repair" && ok) usingPreviousKit=false;
             if (revertedKit) {

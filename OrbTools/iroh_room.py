@@ -236,6 +236,9 @@ class Peer:
         self._prefix = "WWL1-" if virtual else _PREFIX
         self._protocol = b"witchware-game-lan/1" if virtual else _ALPN
         self._fast = b"witchware-game-lan/2" if virtual else b"witchware-room/2"
+        self._ack = b"witchware-game-lan/3" if virtual else b"witchware-room/3"
+        self._pinned = self._deadline = None
+        self._attempt = 0
         self.peer_info = None
         self._receive = on_datagram
         self._stopped = threading.Event()
@@ -263,7 +266,7 @@ class Peer:
                                  or hello is None or not 32 < len(hello) <= 128):
             raise ValueError("Некорректная версия игры для комнаты.")
         self._info = info
-        self._protocols = [self._fast, self._protocol] if info is not None else [self._protocol]
+        self._protocols = [self._ack, self._fast, self._protocol] if info is not None else [self._protocol]
         remote = None
         if not self.host:
             code = console.ask("@iroh-invite").strip()
@@ -368,15 +371,20 @@ class Peer:
         self._invite.put_nowait(self._prefix + code[len(_PREFIX):])
         self._error = "Срок ожидания напарника истёк. Создайте новую комнату."
         while not self.closed:
-            request = await ep.accept_next()
+            remaining = None if self._deadline is None else self._deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                raise TimeoutError
+            request = await asyncio.wait_for(ep.accept_next(), remaining)
             if request is None:
                 break
             try:
-                # The new proof now includes the greeting and version check.
-                # Preserve the 30 s slow-path allowance when they share one read.
-                return await asyncio.wait_for(self._accept(request, node, secret), 30 if self._info else 10)
+                limit = 30 if self._info else 10
+                if self._deadline is not None:
+                    limit = min(limit, self._deadline - time.monotonic())
+                return await asyncio.wait_for(self._accept(request, node, secret), limit)
             except Exception:
-                # A mistyped or unauthenticated attempt must not consume the room.
+                # Invalid attempts never consume the invite. Once a valid guest
+                # is pinned, only that same authenticated guest may retry.
                 continue
         raise ConnectionError
 
@@ -408,6 +416,16 @@ class Peer:
             self.peer_info = payload[-_INFO_BYTES:]
             self._commands.put_nowait(payload[2:-_INFO_BYTES])
 
+    @staticmethod
+    def _progress(event):
+        if os.environ.get("WITCHWARE_PAIR_UI") == "1":
+            print(event, flush=True)
+
+    @staticmethod
+    def _receipt(secret, identity, guest, host):
+        # A transport receipt only. User approval still travels separately.
+        return hmac.digest(secret, b"received/" + identity + guest + host, "sha256")
+
     async def _accept(self, request, node, secret):
         pending = await request.accept()
         conn = await pending.connect()
@@ -415,12 +433,39 @@ class Peer:
             protocol = conn.alpn()
             if protocol not in self._protocols:
                 raise ValueError
-            fast = protocol == self._fast
+            fast = protocol != self._protocol
+            identity = protocol + node + conn.remote_id().to_bytes()
+            if self._pinned is not None and self._pinned[0] != identity:
+                raise ValueError
             stream = await conn.accept_bi()
             tx, rx = stream.send(), stream.recv()
-            identity = protocol + node + conn.remote_id().to_bytes()
             payload = await self._verify(rx, secret, b"join", identity, fast)
-            await tx.write_all(self._proof(secret, b"host", identity, fast))
+            if protocol == self._ack:
+                # A local write is not evidence that the peer received our
+                # answer. Reserve the invitation for the verified guest only.
+                if self._pinned is None:
+                    self._pinned = (identity, payload)
+                    self._deadline = time.monotonic() + _WAIT_FOR_HOST
+                    self._error = "Напарник не подтвердил получение ответа комнаты. Создайте новую комнату и поменяйтесь ролями."
+                    self._progress("@room-contact")
+                elif self._pinned != (identity, payload):
+                    raise ValueError
+                else:
+                    self._progress("@room-retry")
+                self._attempt += 1
+                challenge = secrets.token_bytes(16)
+                proof = self._proof(secret, b"host", identity + challenge, True)
+                expected = self._receipt(secret, identity + challenge, payload, proof[32:])
+                # Release the old attempt even if its stream has stopped
+                # making progress. Never extend the original room lifetime.
+                limit = (8., 12., 40.)[min(self._attempt - 1, 2)]
+                async with asyncio.timeout(min(limit, self._deadline - time.monotonic())):
+                    await tx.write_all(challenge + proof)
+                    received = await rx.read_exact(32)
+                if not hmac.compare_digest(received, expected):
+                    raise ValueError
+            else:
+                await tx.write_all(self._proof(secret, b"host", identity, fast))
             self._greeting(payload)
             return conn, tx, rx
         except BaseException:
@@ -432,31 +477,55 @@ class Peer:
         local = [f"127.0.0.1:{port}"] if self._loopback else []
         address = api.EndpointAddr(api.EndpointId.from_bytes(node), relay, local)
         protocol = self._protocols[0]
-        try:
-            conn = await ep.connect(address, protocol)
-        except api.IrohError as exc:
-            # iroh 1.2.0 reports the old host's TLS no_application_protocol
-            # alert as CONNECT. Do not retry a timeout or a failed proof.
-            if protocol != self._fast or not exc.message().endswith(
-                    "error 120: peer doesn't support any known protocol"):
+        self._error = "Не удалось связаться с ведущим. Проверьте приглашение и убедитесь, что комната открыта."
+        for attempt, window in enumerate((6., 10., _WAIT_FOR_HOST)):
+            if attempt:
+                self._progress("@room-retry")
+            # Negotiate backwards only on an explicit TLS ALPN mismatch, never
+            # after an exchange started or a proof failed.
+            while True:
+                try:
+                    conn = await ep.connect(address, protocol)
+                    break
+                except api.IrohError as exc:
+                    if attempt or protocol == self._protocol or not exc.message().endswith(
+                            "error 120: peer doesn't support any known protocol"):
+                        raise
+                    protocol = self._protocols[self._protocols.index(protocol)+1]
+            try:
+                if conn.alpn() != protocol or conn.remote_id().to_bytes() != node:
+                    raise ValueError
+                fast = protocol != self._protocol
+                stream = await conn.open_bi()
+                tx, rx = stream.send(), stream.recv()
+                identity = protocol + node + ep.id().to_bytes()
+                request = self._proof(secret, b"join", identity, fast)
+                await tx.write_all(request)
+                if not attempt:
+                    self._progress("@room-reply")
+                self._error = "Запрос отправлен, но ответ ведущего не получен. Создайте новую комнату и поменяйтесь ролями."
+                if protocol == self._ack:
+                    try:
+                        async with asyncio.timeout(window):
+                            challenge = await rx.read_exact(16)
+                            payload = await self._verify(rx, secret, b"host", identity + challenge, True)
+                    except (TimeoutError, api.IrohError):
+                        if attempt >= 2:
+                            raise
+                        conn.close(1, b"")
+                        continue
+                    await tx.write_all(self._receipt(secret, identity + challenge, request[32:], payload))
+                else:
+                    payload = await self._verify(rx, secret, b"host", identity, fast)
+                self._greeting(payload)
+                return conn, tx, rx
+            except ValueError:
+                conn.close(1, b"")
+                self._error = "Не удалось подтвердить подлинность ответа. Попросите новое приглашение."
                 raise
-            protocol = self._protocol
-            conn = await ep.connect(address, protocol)
-        try:
-            if conn.alpn() != protocol or conn.remote_id().to_bytes() != node:
-                raise ValueError
-            fast = protocol == self._fast
-            stream = await conn.open_bi()
-            tx, rx = stream.send(), stream.recv()
-            identity = protocol + node + ep.id().to_bytes()
-            await tx.write_all(self._proof(secret, b"join", identity, fast))
-            if os.environ.get("WITCHWARE_PAIR_UI") == "1":
-                print("@room-reply", flush=True)
-            self._greeting(await self._verify(rx, secret, b"host", identity, fast))
-            return conn, tx, rx
-        except BaseException:
-            conn.close(1, b"")
-            raise
+            except BaseException:
+                conn.close(1, b"")
+                raise
 
     async def _read_control(self, rx):
         while True:

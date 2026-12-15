@@ -111,6 +111,18 @@ internal sealed partial class OrbitalsPC {
     static bool IsRoomCode(string s) {
         return s!=null && s.Length==75 && Regex.IsMatch(s,@"\AWWQ1-[A-Za-z0-9_-]{69}[AQgw]\z");
     }
+    // Only the most recent successfully connected room is remembered. The
+    // fingerprint stays in this process, never in the journal or settings.
+    string joiningPrint,finishedPrint;
+    static string RoomPrint(string value){
+        if(!IsRoomCode(value))return null;
+        using(var hash=System.Security.Cryptography.SHA256.Create())
+            return Convert.ToBase64String(hash.ComputeHash(System.Text.Encoding.ASCII.GetBytes(value)));
+    }
+    bool PreviousRoom(string value){
+        return finishedPrint!=null && RoomPrint(value)==finishedPrint;
+    }
+    const string UsedInvite="Это приглашение из прошлой игры. Попросите ведущего создать новую комнату.";
     void ValidateRoomCode(){
         if(enterRoom==null || !codePane.Visible)return;
         string s=roomCode.Text.Trim(),warning=RoomPrivacy,mode=null;
@@ -131,7 +143,12 @@ internal sealed partial class OrbitalsPC {
             Regex.IsMatch(s,@"\AORB[12]-J-")?"Это ответ для ведущего. Попросите приглашение.":
             Regex.IsMatch(s,@"\A[0-9 ]{6,7}\z")?"Шесть цифр нужны для сверки. Вставьте приглашение из сообщения ведущего.":
             "Код не распознан. Скопируйте приглашение целиком, без текста сообщения.";
-        AcceptButton=mode!=null && !viaDiscord?enterRoom:null;
+        bool used=PreviousRoom(s);
+        if(used){
+            codeFeedback.ForeColor=Gold;
+            codeFeedback.Text=UsedInvite;
+        }
+        AcceptButton=mode!=null && !viaDiscord && !used?enterRoom:null;
     }
     void JoinByCode(){
         if(working || !codePane.Visible || !enterRoom.Enabled || preview)return;
@@ -154,7 +171,8 @@ internal sealed partial class OrbitalsPC {
         busy.Controls.Add(roomSheet);
         roomSheet.Paint+=delegate(object sender,PaintEventArgs e) {
             Tile(e.Graphics,PanelColor,0,0,AreaW,142,7);
-            int step=roomPhase=="start"?3:roomPhase=="search" || roomPhase=="reply" || roomPhase=="invite"?1:2;
+            int step=roomPhase=="start"?3:roomPhase=="search" || roomPhase=="invite" ||
+                roomPhase=="reply" || roomPhase=="contact" || roomPhase=="retry"?1:2;
             for(int i=1;i<=3;i++)Fill(e.Graphics,i<=step?Ice:Edge,19+(i-1)*142,24,134,4);
         };
         sheetStep=TextAt(roomSheet,"",16,42,255,28,15,Lilac,true);
@@ -221,6 +239,13 @@ internal sealed partial class OrbitalsPC {
         roomSheet.Visible=roomLog.Visible=false;
         roomPhase="";
         queuedCode=null;
+        joiningPrint=null;
+    }
+    void ShowPairingFailure(bool virtualLan){
+        title.Text="Нет соединения";
+        hint.Text=!RelayRoom?"Проверьте выбранный режим на обоих ПК. Для новой попытки понадобится новый код.":
+            virtualLan?"Подробности в журнале. Можно подключиться через обычную комнату без адаптера.":
+            "Подробности в журнале. Создайте новую комнату и отправьте новое приглашение.";
     }
     void ToggleRoomLog(){
         if(!working || roomPhase=="")return;
@@ -238,11 +263,16 @@ internal sealed partial class OrbitalsPC {
         bool host=action=="web-host";
         if(phase!="invite"){roomTimer.Stop();roomAge.Reset();RevokeInvite();}
         roomPhase=phase;
-        if(roomDetails)LayoutLog(false);
-        roomDetails=false;
-        roomLog.Text="Журнал";roomLog.Visible=true;
-        output.Visible=telemetry.Visible=bar.Visible=copy.Visible=pair.Visible=request.Visible=submit.Visible=answer.Visible=false;
-        roomSheet.Visible=true;roomSheet.BringToFront();roomSheet.Invalidate();
+        // Keep the log open through automatic handshakes. The actual digits
+        // still take priority so the guest can see what the host must verify.
+        bool keepLog=roomDetails && (phase=="reply" || phase=="contact" || phase=="retry" || phase=="versions" || phase=="peer");
+        if(roomDetails && !keepLog)LayoutLog(false);
+        roomDetails=output.Visible=keepLog;
+        roomLog.Text=keepLog?"К подключению":"Журнал";roomLog.Visible=true;
+        telemetry.Visible=bar.Visible=copy.Visible=pair.Visible=request.Visible=submit.Visible=answer.Visible=false;
+        roomSheet.Visible=!keepLog;
+        if(!keepLog)roomSheet.BringToFront();
+        roomSheet.Invalidate();
         roomLog.BringToFront();
         roomCopy.Visible=roomDiscord.Visible=roomOK.Visible=false;
         if(phase=="search")telemetry.Text="";
@@ -267,8 +297,18 @@ internal sealed partial class OrbitalsPC {
         } else if(phase=="reply"){
             title.Text="Вход в комнату";
             hint.Text="Запрос отправлен. Дождитесь ответа ведущего.\nПовторно вводить код не нужно.";
-            sheetMain.Text="Ждём ответ ведущего";
-            sheetNote.Text="Если ответа не будет, создайте новую комнату и поменяйтесь ролями.";
+            sheetMain.Text="Ждём ответа ведущего";
+            sheetNote.Text="Если оба лаунчера обновлены, при задержке ответа мы попробуем ещё раз.";
+        } else if(phase=="contact"){
+            title.Text="Запрос получен";
+            hint.Text="Напарник нашёл комнату. Проверяем, дошёл ли до него ответ.";
+            sheetMain.Text="Проверяем доставку";
+            sheetNote.Text="Повторно приглашать напарника не нужно. После проверки версий вы сможете сверить шесть цифр.";
+        } else if(phase=="retry"){
+            title.Text="Повторная попытка";
+            hint.Text=host?"Напарник повторил запрос. Проверяем доставку ответа ещё раз.":"Пробуем снова связаться с ведущим.";
+            sheetMain.Text="Восстанавливаем связь";
+            sheetNote.Text=host?"Оставьте комнату открытой. Новое приглашение не нужно.":"Дождитесь ответа. Вводить код ещё раз не нужно.";
         } else if(phase=="peer"){
             title.Text="Напарник найден";
             hint.Text="Ответ отправлен. Жду, когда напарник будет готов к сверке.";
@@ -396,6 +436,13 @@ internal sealed partial class OrbitalsPC {
             } catch(Exception){MessageBox.Show(this,"Откройте Orbitals в библиотеке и проверьте файлы игры.","Вход из Discord");return;}
         }
         Home();
+        if(PreviousRoom(code)){
+            // Do not automatically enter the old activity from a chat.
+            EnterRoom();
+            codeFeedback.ForeColor=Gold;
+            lastInviteResult=codeFeedback.Text=UsedInvite;
+            return;
+        }
         EnterRoom(code,true);
         if(quickJoin && viaDiscord && enterRoom.Enabled && !preview) BeginQuickJoin();
     }

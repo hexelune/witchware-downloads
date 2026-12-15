@@ -830,7 +830,7 @@ class Tunnel:
                     retry = next(repeats, float("inf"))
                 if self.room and stage and now >= notice:
                     print("Жду напарника. Этап — " + stage + ".",flush=True)
-                    notice = end if identity else now + 10
+                    notice = float("inf") if identity else now + 10
                 continue
             if self._late_identity is not None and hmac.compare_digest(data, self._late_identity):
                 # Ordered QUIC may subsequently deliver the original proof.

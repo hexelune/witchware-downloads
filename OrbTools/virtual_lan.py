@@ -21,6 +21,62 @@ _MODE = "--witchware-game-adapter"
 _ERROR = "Виртуальный адаптер не открылся. Проверьте права Windows или выберите обычную «Комнату»."
 
 
+class AddressUnavailable(ConnectionError):
+    """Verified helper could not allocate a usable address for this session."""
+
+
+# One byte from VirtualLanHost.FailureCode. No helper-supplied text is logged.
+_WINDOWS_CODES = (0, 2, 21, 50, 87, 1168, 1231, 1237)
+_STAGES = {
+    5: "Не удалось проверить сетевые интерфейсы Windows.",
+    6: "Адаптер WitchWare LAN уже существует. Закройте другую сессию или выберите обычную комнату.",
+    7: "Адрес виртуальной LAN уже занят на этом ПК.",
+    8: "Подсеть виртуальной LAN пересекается с действующим маршрутом.",
+    9: "Весь диапазон виртуальной LAN занят действующим маршрутом. Для игры подходит обычная комната.",
+    10: "Windows не подготовила интерфейс IPv4 для виртуальной LAN.",
+    11: "Не удалось подтвердить интерфейс виртуальной LAN.",
+    12: "Windows не приняла размер пакета виртуальной LAN (MTU).",
+    13: "Не удалось проверить размер пакета виртуальной LAN (MTU).",
+    14: "Windows не смогла добавить адрес виртуальной LAN.",
+    15: "Windows уже использует адрес виртуальной LAN.",
+    16: "Windows не подтвердила параметры адреса виртуальной LAN.",
+    17: "Windows обнаружила повторяющийся адрес виртуальной LAN.",
+    18: "Windows не завершила проверку адреса виртуальной LAN.",
+    19: "Windows не нашла маршрут к напарнику через виртуальную LAN.",
+    20: "Не удалось подтвердить маршрут через нужный адаптер. Выберите обычную комнату.",
+    21: "Windows не удалось создать адаптер Wintun.",
+    22: "Windows не удалось открыть сеанс Wintun.",
+    23: "Windows не применила размер пакета виртуальной LAN (MTU).",
+    24: "Время ожидания свободного адреса виртуальной LAN истекло.",
+}
+
+
+def _check_startup(status):
+    if status == b"\x01":
+        return
+    if status == b"\x02":
+        raise ConnectionError("Для включения виртуальной LAN нужны права администратора.")
+    if status == b"\x03":
+        # A previous helper merged address conflicts and unrelated errors.
+        raise ConnectionError("Не удалось настроить адаптер виртуальной LAN. Выберите обычную комнату.")
+    if len(status) != 1 or (stage := status[0] & 31) not in _STAGES:
+        raise ConnectionError(_ERROR)
+    win = _WINDOWS_CODES[status[0] >> 5]
+    message = _STAGES[stage]
+    if win:
+        message += f" Код Windows {win}."
+    # Fail closed for all unknown combinations. A stale/active adapter,
+    # unverified LUID, permission failure or user cancellation is never a
+    # reason to switch transport. Only the authenticated startup receipt
+    # from our own helper is considered here.
+    if ((stage in (7, 8, 9, 15, 17, 18, 23) and not win)
+            or (stage == 12 and win == 50)
+            or (stage == 24 and win in (2, 21, 1168, 1237))
+            or (stage == 19 and win in (2, 21, 1168, 1231, 1237))):
+        raise AddressUnavailable(message)
+    raise ConnectionError(message)
+
+
 def endpoints(profile, role, subnet):
     if (profile not in PROFILES or type(role) is not int or role not in (1,2)
             or type(subnet) is not int or not 0 <= subnet < 16384):
@@ -110,11 +166,7 @@ def _connect(profile, role, subnet, check, start):
             check()
             if time.monotonic() >= deadline:
                 raise TimeoutError("Windows не успела создать виртуальную LAN.")
-        status = conn.recv_bytes(1)
-        if status != bytes([1]):
-            raise ConnectionError({2:"Для включения виртуальной LAN нужны права администратора.",
-                                   3:"Не удалось назначить адрес виртуальной LAN. Создайте новое приглашение."
-                                   }.get(status[0] if status else 0,_ERROR))
+        _check_startup(conn.recv_bytes(1))
         return conn
     except (EOFError, BrokenPipeError):
         conn.close()

@@ -13,8 +13,10 @@ using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
+using Stage = VirtualLanHost.Stage;
+using SetupFailure = VirtualLanHost.SetupFailure;
 
-internal sealed class VirtualLanAdapter : IDisposable {
+internal sealed partial class VirtualLanAdapter : IDisposable {
     const string Name = "WitchWare LAN";
     const string Resource = "WitchWare.Wintun.dll";
     const string Hash = "E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE";
@@ -120,8 +122,8 @@ internal sealed class VirtualLanAdapter : IDisposable {
         return (T)(object)Marshal.GetDelegateForFunctionPointer(proc, typeof(T));
     }
     T Ip<T>(string name) where T:class { return Api<T>(ipHelper, name); }
-    static void Check(uint status) {
-        if(status != 0) throw new Win32Exception((int)status);
+    static void Check(uint status, Stage step=Stage.Tables) {
+        if(status!=0) throw new SetupFailure(step,status);
     }
     static Exception NativeError() { return new Win32Exception(Marshal.GetLastWin32Error()); }
 
@@ -225,83 +227,132 @@ internal sealed class VirtualLanAdapter : IDisposable {
         int difference = System.Net.IPAddress.NetworkToHostOrder(unchecked((int)(local ^ address)));
         return (unchecked((uint)difference) >> (32 - Math.Min(30, prefix))) == 0;
     }
-    static void Conflict() {
-        throw new InvalidOperationException("Подсеть WitchWare LAN занята. Создайте другую комнату.");
-    }
-
     void CheckFree(uint local) {
-        var free = Ip<End>("FreeMibTable");
+        CheckTables(local,Ip<IfTable>("GetIfTable2"),Ip<IpTable>("GetUnicastIpAddressTable"),
+                    Ip<IpTable>("GetIpForwardTable2"),Ip<End>("FreeMibTable"));
+    }
+    static void CheckTables(uint local, IfTable interfaces, IpTable addresses, IpTable routes, End free) {
         IntPtr table;
-        Check(Ip<IfTable>("GetIfTable2")(out table));
+        Check(interfaces(out table));
         try {
             // MIB_IF_TABLE2.Table starts at offset 8, alias is WCHAR[257].
             int count = Marshal.ReadInt32(table);
             for(int i = 0; i < count; ++i) {
                 IntPtr alias = IntPtr.Add(table, checked(8 + i * 1352 + 28));
                 if(String.Equals(Name, Marshal.PtrToStringUni(alias, 257).Split('\0')[0], StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Адаптер WitchWare LAN уже существует.");
+                    throw new SetupFailure(Stage.AdapterExists);
             }
         } finally { free(table); }
-        Check(Ip<IpTable>("GetUnicastIpAddressTable")(Inet, out table));
+        Check(addresses(Inet,out table));
         try {
             int count = Marshal.ReadInt32(table);
             for(int i = 0; i < count; ++i) {
                 IntPtr p = IntPtr.Add(table, checked(8 + i * 80));
                 var row = (Unicast)Marshal.PtrToStructure(p, typeof(Unicast));
-                if(Overlap(local, row.Address.IPv4, 32)) Conflict();
+                if(Overlap(local,row.Address.IPv4,32)) throw new SetupFailure(Stage.LocalAddress);
             }
         } finally { free(table); }
-        Check(Ip<IpTable>("GetIpForwardTable2")(Inet, out table));
+        Check(routes(Inet,out table));
         try {
             int count = Marshal.ReadInt32(table);
+            bool specific=false;
             for(int i = 0; i < count; ++i) {
                 IntPtr p = IntPtr.Add(table, checked(8 + i * 104));
                 var row = (Route)Marshal.PtrToStructure(p, typeof(Route));
-                if(Overlap(local, row.Destination.IPv4, row.Prefix)) Conflict();
+                if(!Overlap(local,row.Destination.IPv4,row.Prefix)) continue;
+                // Every possible room lives in the same /16. A new code will
+                // never help with a covering route, including a split default.
+                if(row.Prefix<=16) throw new SetupFailure(Stage.CoveringRoute);
+                specific=true;
             }
+            if(specific) throw new SetupFailure(Stage.SpecificRoute);
         } finally { free(table); }
     }
 
     void Configure(ulong luid, uint local, uint remote) {
-        if(luid == 0) throw new InvalidOperationException("Нет идентификатора адаптера Wintun.");
-        var get = Ip<IpInterface>("GetIpInterfaceEntry");
-        var nic = new Interface { Family=Inet, Luid=luid };
-        Check(get(ref nic));
-        if(nic.Luid != luid || nic.Family != Inet) throw new InvalidOperationException();
-        nic.SitePrefixLength = 0; // required by SetIpInterfaceEntry for IPv4
-        nic.NlMtu = Mtu;
-        Check(Ip<IpInterface>("SetIpInterfaceEntry")(ref nic));
-        Check(get(ref nic));
-        if(nic.NlMtu != Mtu) throw new InvalidOperationException("Не удалось задать MTU WitchWare LAN.");
+        ConfigureIPv4(luid,local,remote,Ip<IpInterface>("GetIpInterfaceEntry"),
+            Ip<IpInterface>("SetIpInterfaceEntry"),Ip<InitAddress>("InitializeUnicastIpAddressEntry"),
+            Ip<IpAddress>("CreateUnicastIpAddressEntry"),Ip<IpAddress>("GetUnicastIpAddressEntry"),
+            Ip<BestRoute>("GetBestRoute2"),Thread.Sleep);
+    }
+
+    static bool Pending(uint status) {
+        // ERROR_FILE_NOT_FOUND, ERROR_NOT_READY, ERROR_NOT_FOUND, ERROR_RETRY.
+        return status==2 || status==21 || status==1168 || status==1237;
+    }
+
+    static void ConfigureIPv4(ulong luid,uint local,uint remote,IpInterface get,IpInterface set,
+                              InitAddress init,IpAddress create,IpAddress read,BestRoute best,Action<int> sleep) {
+        if(luid==0) throw new SetupFailure(Stage.WrongInterface);
+        // Wintun can exist before its IPv4 row is queryable. Always use a new
+        // lookup key and never write a row obtained for another interface.
+        bool mtuSet=false;
+        for(int attempt=0;;attempt++) {
+            var nic=new Interface {Family=Inet,Luid=luid};
+            uint result=get(ref nic);
+            Stage stage=mtuSet ? Stage.ReadMtu : Stage.Interface;
+            if(result==0) {
+                if(nic.Luid!=luid || nic.Family!=Inet) throw new SetupFailure(Stage.WrongInterface);
+                if(nic.NlMtu==Mtu) break;
+                if(!mtuSet) {
+                    nic.SitePrefixLength=0; // required by SetIpInterfaceEntry for IPv4
+                    nic.NlMtu=Mtu;
+                    stage=Stage.SetMtu;
+                    result=set(ref nic);
+                    if(result==0) { mtuSet=true; continue; }
+                }
+            }
+            if(attempt>=50 || (result!=0 && !Pending(result)))
+                throw new SetupFailure(result==0 ? Stage.MtuTimeout : stage,result);
+            sleep(100);
+        }
 
         var addr = new Unicast();
-        Ip<InitAddress>("InitializeUnicastIpAddressEntry")(ref addr);
+        init(ref addr);
         addr.Luid = luid;
         addr.Address = new Address { Family=Inet, IPv4=local };
         addr.Prefix = 30;
-        Check(Ip<IpAddress>("CreateUnicastIpAddressEntry")(ref addr));
+        for(int attempt=0;;attempt++) {
+            var request=addr;
+            uint status=create(ref request);
+            if(status==0) break;
+            if(status==5010 || status==183) throw new SetupFailure(Stage.AddressExists);
+            if(!Pending(status)) throw new SetupFailure(Stage.AddAddress,status);
+            if(attempt>=20) throw new SetupFailure(Stage.AddressTimeout,status);
+            sleep(100);
+        }
 
         // DAD and connected-route creation are asynchronous. Verify the actual
         // source and LUID without sending traffic or installing another route.
-        var read = Ip<IpAddress>("GetUnicastIpAddressEntry");
-        var best = Ip<BestRoute>("GetBestRoute2");
-        Address dest = new Address { Family=Inet, IPv4=remote };
-        var wait = Stopwatch.StartNew();
-        do {
+        for(int attempt=0;;attempt++) {
             var row = addr;
             uint status = read(ref row);
-            if(status != 1168) Check(status);
-            if(status == 0 && row.DadState == 2) Conflict(); // IpDadStateDuplicate
-            if(status == 0 && row.DadState == 4) {
+            Stage stage=Stage.ReadAddress;
+            if(status==0) {
+                if(row.Luid!=luid || row.Address.Family!=Inet || row.Address.IPv4!=local || row.Prefix!=30)
+                    throw new SetupFailure(Stage.ReadAddress);
+                if(row.DadState==2) throw new SetupFailure(Stage.Duplicate); // IpDadStateDuplicate
+                stage=row.DadState==1 ? Stage.DadPending : Stage.ReadAddress;
+            }
+            if(status==0 && row.DadState==4) { // IpDadStatePreferred
                 Route route;
                 Address source;
-                if(best(IntPtr.Zero, 0, IntPtr.Zero, ref dest, 0, out route, out source) == 0 &&
-                   route.Luid == luid && route.Prefix == 30 && source.Family == Inet && source.IPv4 == local)
+                Address dest=new Address {Family=Inet,IPv4=remote};
+                // Ask for the OS-selected route, not a result constrained to
+                // our adapter. Otherwise a conflicting route could go unnoticed.
+                status=best(IntPtr.Zero,0,IntPtr.Zero,ref dest,0,out route,out source);
+                if(status==0 && route.Luid==luid && route.Prefix==30 && route.Destination.Family==Inet &&
+                   route.Destination.IPv4==(local & 0xfcffffffu) && source.Family==Inet && source.IPv4==local)
                     return;
+                stage=status==0 ? Stage.WrongRoute : Stage.FindRoute;
             }
-            Thread.Sleep(100);
-        } while(wait.ElapsedMilliseconds < 6000);
-        throw new TimeoutException("Windows не выбрала виртуальный адаптер для связи с напарником.");
+            // ERROR_NETWORK_UNREACHABLE can precede the connected /30 route.
+            if(status!=0 && !Pending(status) && !(stage==Stage.FindRoute && status==1231))
+                throw new SetupFailure(stage,status);
+            if(attempt>=80)
+                throw new SetupFailure(status!=0 && stage==Stage.ReadAddress ? Stage.AddressTimeout : stage,status);
+            sleep(100);
+        }
     }
 
     public VirtualLanAdapter(byte[] local, byte[] remote) {
@@ -328,14 +379,14 @@ internal sealed class VirtualLanAdapter : IDisposable {
             allocate = Api<Allocate>(module, "WintunAllocateSendPacket");
             send = Api<Transfer>(module, "WintunSendPacket");
             adapter = Api<Create>(module, "WintunCreateAdapter")(Name, "WitchWare", IntPtr.Zero);
-            if(adapter == IntPtr.Zero) throw NativeError();
+            if(adapter == IntPtr.Zero) throw new SetupFailure(Stage.CreateAdapter,(uint)Marshal.GetLastWin32Error());
             ulong luid;
             Api<GetLuid>(module, "WintunGetAdapterLUID")(adapter, out luid);
             session = Api<Start>(module, "WintunStartSession")(adapter, 0x400000);
-            if(session == IntPtr.Zero) throw NativeError();
+            if(session == IntPtr.Zero) throw new SetupFailure(Stage.StartSession,(uint)Marshal.GetLastWin32Error());
             waits[0] = stopping.SafeWaitHandle.DangerousGetHandle();
             waits[1] = Api<ReadEvent>(module, "WintunGetReadWaitEvent")(session);
-            if(waits[1] == IntPtr.Zero) throw NativeError();
+            if(waits[1] == IntPtr.Zero) throw new SetupFailure(Stage.StartSession,(uint)Marshal.GetLastWin32Error());
             Configure(luid, self, peer);
         } catch { Dispose(); throw; }
     }
