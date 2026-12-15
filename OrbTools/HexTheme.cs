@@ -54,7 +54,9 @@ internal sealed partial class OrbitalsPC {
             case "back": cells="....#..../...##..../..##...../.##....../#########/.##....../..##...../...##..../....#...."; break;
             case "levels": cells="#######..../#.....#####/#.....#...#/#.....#...#/#######...#/#.....#####/#........../#........../#........../###........"; break;
             case "offline": cells="..#######../.#.......#./#..#....#.#/#.###..#..#/#..#......#/#...###...#/#..#...#..#/.##.....##."; break;
+            case "room": cells=".....#...../....#.#..../...#...#.../..#.....#../.#.......#./###########/.#.......#./.#..###..#./.#..#.#..#./.#..#.#..#./.#########."; break;
             case "web": cells="...#####.../..#..#..#../.#..#.#..#./#..#...#..#/###########/#..#...#..#/###########/#..#...#..#/.#..#.#..#./..#..#..#../...#####..."; break;
+            case "direct": cells=".......####/.......#..#/.......####/......#..../.....#...../....#....../...#......./####......./#..#......./####......."; break;
             case "lan": cells="...#####.../...#...#.../...#####.../.....#...../.#########./.#.......#./####...####/#..#...#..#/####...####"; break;
             case "fps": cells=".......##./.......##./....##.##./....##.##./.##.##.##./.##.##.##./.##.##.##./........../##########"; break;
             case "shaders": cells=".....#...../....#.#..#./...#...#.../..#.....#../.#########./..#..#..#../...#.#.#.../...#.#.#.../....#.#..../.....#....."; break;
@@ -383,9 +385,9 @@ internal sealed partial class OrbitalsPC {
         b.Font=new Font("Segoe UI Semibold",15,GraphicsUnit.Pixel);
         b.Utility=true;return b;
     }
-    Tab NetworkOption(string name, int x, string glyph) {
-        var b=new Tab { Text=name,Glyph=glyph,Cursor=Cursors.Hand,Bounds=new Rectangle(x,0,222,45),
-            BackColor=Ink, ForeColor=Pale,Font=new Font("Segoe UI Semibold",16,GraphicsUnit.Pixel) };
+    Tab NetworkOption(string name, int x, int width, string glyph) {
+        var b=new Tab { Text=name,Glyph=glyph,Cursor=Cursors.Hand,Bounds=new Rectangle(x,0,width,45),
+            BackColor=Ink, ForeColor=Pale,Font=new Font("Segoe UI Semibold",15,GraphicsUnit.Pixel) };
         netPane.Controls.Add(b);return b;
     }
     ComboBox Choice(Control parent,string label,int y,int offset,params string[] items){
@@ -438,14 +440,17 @@ internal sealed partial class OrbitalsPC {
         Controls.Add(home);
         netPane=new Panel{Bounds=home.ClientRectangle,BackColor=Ink};
         home.Controls.Add(netPane);
-        online=NetworkOption("Интернет",0,"web");
-        localNet=NetworkOption("LAN / VPN",234,"lan");
+        roomNet=NetworkOption("Комната",0,110,"room");
+        online=NetworkOption("Интернет",118,116,"web");
+        directNet=NetworkOption("По IP",242,90,"direct");
+        localNet=NetworkOption("LAN / VPN",340,116,"lan");
         online.Checked=true;
-        online.CheckedChanged+=delegate{ HomeHint(); };
+        foreach(var mode in new[]{roomNet,online,directNet,localNet})
+            mode.CheckedChanged+=delegate { if(mode.Checked)HomeHint(); };
         hint=TextAt(this,"",AreaX-2,159,AreaW+4,53,15,Muted);
         hint.BringToFront();
-        Btn(netPane,"Создать комнату",0,117,222,55,Ice,()=>Run(online.Checked?"web-host":"host"),"host");
-        Btn(netPane,"Присоединиться",234,117,222,55,PanelColor,()=>Run(online.Checked?"web-join":"join"),"join");
+        Btn(netPane,"Создать комнату",0,117,222,55,Ice,()=>Run(localNet.Checked?"host":"web-host"),"host");
+        Btn(netPane,"Присоединиться",234,117,222,55,PanelColor,()=>Run(localNet.Checked?"join":"web-join"),"join");
         localPlay=Btn(netPane,"К игре",0,186,AreaW,51,PanelColor,Home,"back");
         levelEntry=Btn(netPane,"Тест уровней",234,186,222,51,PanelColor,OpenLevels,"levels");
         levelEntry.Visible=false;

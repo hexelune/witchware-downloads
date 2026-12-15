@@ -159,7 +159,7 @@ internal sealed partial class OrbitalsPC {
     sealed class QuickGuide : Form {
         const string Source="https://github.com/hexelune/witchware-downloads";
         readonly Label[] headings=new Label[5], details=new Label[5];
-        readonly Tab installTab, internetTab, lanTab;
+        readonly Tab installTab, roomTab, internetTab, directTab, lanTab;
 
         internal QuickGuide(OrbitalsPC owner, bool install, bool lan) {
             Text="Orbitals  ·  Справка";
@@ -178,8 +178,10 @@ internal sealed partial class OrbitalsPC {
             x.AccessibleName="Закрыть справку";
 
             installTab=Topic("Установка",28,"folder");
-            internetTab=Topic("Интернет без VPN",284,"web");
-            lanTab=Topic("LAN / VPN",540,"lan");
+            roomTab=Topic("Комната",180,"room");
+            internetTab=Topic("Интернет",332,"web");
+            directTab=Topic("По IP",484,"direct");
+            lanTab=Topic("LAN / VPN",636,"lan");
             for(int i=0;i<5;i++) {
                 int y=122+i*76;
                 var number=owner.TextAt(this,(i+1).ToString(),28,y+4,36,36,18,Lilac,true);
@@ -198,13 +200,13 @@ internal sealed partial class OrbitalsPC {
             if(File.Exists(readme))
                 owner.Btn(bar,"Подробная инструкция",425,11,222,42,PanelColor,()=>owner.Open(readme),"guide");
             CancelButton=owner.Btn(bar,"Готово",659,11,122,42,Ice,Close);
-            var topic=install?installTab:lan?lanTab:internetTab;
+            var topic=install?installTab:lan?lanTab:owner.roomNet.Checked?roomTab:owner.directNet.Checked?directTab:internetTab;
             topic.Checked=true;
             ActiveControl=topic;
         }
 
         Tab Topic(string name,int x,string glyph) {
-            var t=new Tab {Text=name,Glyph=glyph,Cursor=Cursors.Hand,Bounds=new Rectangle(x,61,242,43),
+            var t=new Tab {Text=name,Glyph=glyph,Cursor=Cursors.Hand,Bounds=new Rectangle(x,61,146,43),
                 BackColor=Ink, ForeColor=Pale,Font=new Font("Segoe UI Semibold",16,GraphicsUnit.Pixel)};
             t.CheckedChanged+=delegate { if(t.Checked) ShowSteps(); };
             Controls.Add(t);
@@ -230,16 +232,30 @@ internal sealed partial class OrbitalsPC {
                     "За одним ПК нажмите «Играть локально». Для двух ПК откройте «Играть по сети»\nи выберите одинаковый режим. Инструкции есть на соседних вкладках.");
                 return;
             }
-            if(lanTab.Checked) {
+            if(roomTab.Checked) {
+                Step(1,"Один код для двух игроков без публичного IPv4",
+                    "Публичный ретранслятор n0 и напарник видят ваш IP. На роутере с UPnP возможен\nвременный проброс порта. На обоих ПК откройте «Играть по сети» → «Комната».");
+                Step(2,"Ведущий отправляет один код",
+                    "Нажмите «Создать комнату», затем «Копировать код». Отправьте приглашение WWQ1-\nтолько напарнику. Оставьте комнату открытой, пока он подключается.");
+                Step(3,"Напарник принимает приглашение",
+                    "Выберите «Присоединиться». Вставьте код целиком и нажмите «Подключиться».\nПересылать ответ ведущему не нужно. Дождитесь шести цифр на обоих ПК.");
+            } else if(directTab.Checked) {
+                Step(1,"Проверьте доступ к ПК ведущего",
+                    "У ведущего должен быть публичный IPv4 и доступный извне порт 47017 по TCP и UDP.\nЗа роутером может понадобиться проброс порта. При CGNAT выберите «Комнату».");
+                Step(2,"Ведущий создаёт комнату",
+                    "Выберите «Играть по сети» → «По IP» → «Создать комнату» и введите свой внешний IPv4.\nНажмите «Копировать код» и отправьте его лично напарнику. В коде есть ваш адрес.");
+                Step(3,"Напарник вводит код комнаты",
+                    "Выберите «По IP» → «Присоединиться». Вставьте код IP1- и нажмите «Подключиться».\nОтвет отправится автоматически. В этом режиме сервер STUN не используется.");
+            } else if(lanTab.Checked) {
                 Step(1,"Подключите оба ПК к одной сети",
-                    "Подойдёт домашняя сеть или общая частная сеть VPN, например Radmin VPN или\nTailscale. На обоих ПК откройте «Играть по сети» → «LAN / VPN».");
+                    "Если ПК в разных сетях, в Radmin VPN ведущий выбирает «Создать сеть», напарник —\n«Подключиться к сети» и вводит её название и пароль. Подойдёт и общая сеть Tailscale.");
                 Step(2,"Ведущий открывает комнату",
-                    "Нажмите «Создать комнату». Сообщите напарнику название комнаты и, если нужно,\nсвой адрес IPv4 в общей сети. Для Tailscale используйте адрес из Tailscale.");
+                    "На обоих ПК откройте «Играть по сети» → «LAN / VPN». Нажмите «Создать комнату».\nОтправьте напарнику свой IPv4 через «Копировать IP» или возьмите его в VPN.");
                 Step(3,"Второй игрок подключается",
                     "Нажмите «Присоединиться». Введите номер комнаты из списка или IPv4 ведущего,\nзатем нажмите «Подключиться». Чтобы повторить поиск, введите R.");
             } else {
                 Step(1,"Ведущий отправляет приглашение",
-                    "На обоих ПК откройте «Играть по сети» → «Интернет». Ведущий нажимает «Создать комнату»,\nзатем «Копировать код». Отправьте код лично напарнику. В кодах есть IP-адреса.");
+                    "На обоих ПК выберите «Интернет». Нажмите «Создать комнату» → «Копировать код».\nОтправьте код лично напарнику. В нём есть IP-адреса. По умолчанию STUN подбирается сам.");
                 Step(2,"Второй игрок отвечает",
                     "Нажмите «Присоединиться», вставьте приглашение и нажмите «Подключиться».\nВыберите «Копировать ответ» и сразу перешлите код ведущему.");
                 Step(3,"У ведущего около 25 секунд на подключение",

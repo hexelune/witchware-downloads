@@ -59,7 +59,9 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
     Panel home, busy;
     Button submit, cancel, back, copy;
     Label discord;
-    RadioButton online, localNet;
+    RadioButton roomNet, online, directNet, localNet;
+    bool RelayRoom { get {return roomNet.Checked && (action=="web-host" || action=="web-join");} }
+    bool DirectRoom { get {return directNet.Checked && (action=="web-host" || action=="web-join");} }
     ComboBox preset, buttons;
     static readonly string[] Layouts = { "auto", "xbox", "playstation", "nintendo" };
     TextBox answer, output;
@@ -77,6 +79,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
     int currentChapter;
     string transfer;
     string shareCode;
+    bool vpnCopySeen,roomCancelled;
     // Public Discord application identifier. No OAuth secrets or user credentials.
     const string DiscordApplicationId = "1582103444842348687";
     const string GameCredits = "Orbitals     ·     Liftoff     ·     SwitchRecomp by MZ Labs";
@@ -119,6 +122,8 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
                     f.lastMode="web-join"; f.ShowHub(); f.Snapshot("quick"); f.lastMode=""; f.ShowHub();
                     f.PreviewAtelier();
                     f.NetworkPage();
+                    f.roomNet.Checked=true;
+                    f.Snapshot("room");
                     f.localNet.Checked=true;
                     f.Snapshot("lan");
                     f.online.Checked=true;
@@ -495,9 +500,13 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
     }
     void HomeHint() {
         if(playHub!=null && playHub.Visible)return;
-        hint.Text = online.Checked ?
-            "Отправляйте коды только напарнику. В них есть сетевые адреса. Для поиска соединения используется Cloudflare STUN." :
-            "Подключите оба ПК к одной локальной сети или VPN. Создайте комнату на одном ПК и войдите в неё на другом.";
+        hint.Text = roomNet.Checked ?
+            "Публичный ретранслятор n0 и напарник видят ваш IP.\nВозможен временный проброс порта через UPnP." :
+            directNet.Checked ?
+            "У ведущего нужен публичный IPv4 и порт 47017 TCP и UDP.\nЗа CGNAT режим недоступен. Выберите «Комнату»." :
+            online.Checked ?
+            "STUN Google или Twilio. Коды содержат IP-адреса.\nНе появились шесть цифр? Выберите режим «Комната»." :
+            "В разных сетях? Соедините ПК через Radmin VPN или Tailscale.\nВведите IPv4 ведущего из VPN. Инструкция по F1.";
     }
     void Home() {
         GamePage();
@@ -540,6 +549,8 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
         preparingForPlay=false;
         skippedShaders=0;
         shareCode = transfer = "";
+        vpnCopySeen=roomCancelled=false;
+        confirming = false;
         copy.Visible = false;
         request.Visible=pair.Visible = true;
         request.SetBounds(144,181,AreaW-144,57);
@@ -575,20 +586,64 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             what == "level" ? "В локальной игре подключите обоих игроков и нажмите «Продолжить». Для выхода нажмите Alt+F4." :
             what == "offline" ? "Настройки открываются по F10. Нажмите F11 для смены режима окна или Alt+F4 для выхода." :
             "Когда оба увидят стартовый экран, нажмите пробел и выберите локальную игру (Play Local). Сетевое лобби откроется автоматически.";
-        if (action == "web-host") hint.Text = "Скопируйте приглашение и отправьте его напарнику лично. Получив код ответа, вставьте его в поле ниже. Не публикуйте коды.";
-        if (action == "web-join") hint.Text = "Вставьте приглашение и нажмите «Подключиться». Сразу отправьте ответ ведущему. Ему нужно вставить его примерно за 25 секунд.";
+        if (action=="host") hint.Text="Для игры через VPN отправьте напарнику свой IPv4 из Radmin VPN или Tailscale. Для домашней сети достаточно названия комнаты.";
+        if (action=="join") hint.Text="Выберите комнату из списка или введите IPv4 ведущего из общей сети. Для Radmin VPN адрес обычно начинается с 26.";
+        if (action == "web-host") hint.Text = RelayRoom
+            ? "Готовлю код для напарника. Подключение может пройти напрямую или через публичный ретранслятор n0."
+            : DirectRoom
+            ? "Укажите свой публичный IPv4. На вашем ПК порт 47017 должен быть доступен извне по TCP и UDP. Настройки роутера и Windows лаунчер не меняет."
+            : "Скопируйте приглашение и отправьте его напарнику лично. Получив код ответа, вставьте его в поле ниже. Не публикуйте коды.";
+        if (action == "web-join") hint.Text = RelayRoom
+            ? "Вставьте приглашение и нажмите «Подключиться». Отправлять ответ не нужно. Дождитесь шести цифр для сверки."
+            : DirectRoom
+            ? "Вставьте код комнаты от ведущего. Ответ отправится автоматически. Дождитесь шести цифр для сверки."
+            : "Вставьте приглашение и нажмите «Подключиться». Сразу отправьте ответ ведущему. Ему нужно вставить его примерно за 25 секунд.";
         SetSetupView(what);
         if (what=="install") ActivityProgress("kit");
         else if (what=="prepare") ActivityProgress("shader_scan");
         else PublishPresence();
     }
+    static bool IPv4(string text, bool vpnOnly=false) {
+        System.Net.IPAddress address;
+        if(!System.Text.RegularExpressions.Regex.IsMatch(text,@"\A[0-9]{1,3}(\.[0-9]{1,3}){3}\z") ||
+           !System.Net.IPAddress.TryParse(text,out address) || address.ToString()!=text)return false;
+        var bytes=address.GetAddressBytes();
+        return !vpnOnly || bytes[0]==26 || (bytes[0]==100 && bytes[1]>=64 && bytes[1]<=127);
+    }
+    static string RoomInputError(string prompt,string text) {
+        if(prompt=="@publicip") {
+            if(!IPv4(text))
+                return "Введите свой внешний IPv4 без номера порта.";
+            return null;
+        }
+        if(text.StartsWith("WWQ1-",StringComparison.Ordinal) && prompt!="@iroh-invite")
+            return "Для этого кода выберите режим «Комната».";
+        if(prompt=="@iroh-invite") {
+            if(text.StartsWith("ORB",StringComparison.Ordinal))
+                return "Для этого кода выберите режим «Интернет».";
+            if(text.StartsWith("IP1-",StringComparison.Ordinal))
+                return "Для этого кода выберите режим «По IP».";
+            return text.Length<=128 && System.Text.RegularExpressions.Regex.IsMatch(text,@"\AWWQ1-[A-Za-z0-9_-]+\z")
+                ? null : "Вставьте приглашение целиком. Оно начинается с WWQ1-.";
+        }
+        if(prompt=="@directinvite") {
+            if(text.StartsWith("ORB",StringComparison.Ordinal))
+                return "Для этого кода выберите режим «Интернет».";
+            return System.Text.RegularExpressions.Regex.IsMatch(text,@"\AIP1-[A-Za-z0-9_-]{32}\z")
+                ? null : "Вставьте код комнаты целиком. Он начинается с IP1- и содержит 36 символов.";
+        }
+        if(text.StartsWith("IP1-",StringComparison.Ordinal))
+            return "Для этого кода выберите режим «По IP».";
+        bool invite=prompt=="@invite";
+        string role=invite?"-H-":"-J-";
+        return System.Text.RegularExpressions.Regex.IsMatch(text,@"\AORB[12]"+role+@"[A-Za-z0-9_-]+\z")
+            ? null : "Вставьте "+(invite?"приглашение":"ответ")+" целиком. Начало кода — ORB2"+role+" или ORB1"+role;
+    }
     void Send() {
         string text = confirming ? "!approve" : answer.Text.Trim();
         if (!confirming && transfer.Length > 0) {
-            if (!text.StartsWith(transfer) || !System.Text.RegularExpressions.Regex.IsMatch(text, "^[A-Za-z0-9_-]+$")) {
-                request.Text = "Вставьте весь код, начинающийся с " + transfer;
-                return;
-            }
+            string error=RoomInputError(transfer,text);
+            if(error!=null){request.Text=error;return;}
         } else if (!confirming && !System.Text.RegularExpressions.Regex.IsMatch(text, @"^([0-9.]{1,15}|[rR])$")) {
             request.Text = "Введите номер комнаты, адрес IPv4 или R для повторного поиска.";
             return;
@@ -612,6 +667,12 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             AcceptButton = null;
             if (reply == "!cancel") {
                 cancel.Enabled=false; telemetry.Visible=false;
+                if((action.EndsWith("host") || action.EndsWith("join")) && !preparingForPlay) {
+                    roomCancelled=true;
+                    copy.Visible=pair.Visible=confirming=false;
+                    shareCode=transfer=pair.Text="";
+                    request.SetBounds(0,181,AreaW,57);
+                }
                 if(action=="install" || action=="prepare" || preparingForPlay)setupProgress.Cancelling();
                 else request.Visible=true;
             }
@@ -620,6 +681,26 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
     }
     void Line(string line) {
         if (string.IsNullOrWhiteSpace(line)) return;
+        if(line.StartsWith("@vpncopy",StringComparison.Ordinal)) {
+            if(!working || action!="host" || roomCancelled || pair.Text.Length!=0 || lobbyReady)return;
+            string address=line.StartsWith("@vpncopy ",StringComparison.Ordinal)?line.Substring(9):"";
+            if(vpnCopySeen || !IPv4(address,true)){
+                shareCode="";
+                copy.Visible=false;
+                request.Text="";
+                hint.Text="Откройте Radmin VPN или Tailscale. Отправьте напарнику свой IPv4 из общей сети.";
+            } else {
+                shareCode=address;
+                telemetry.Visible=pair.Visible=false;
+                request.Visible=copy.Visible=true;
+                copy.Text="Копировать IP";
+                request.SetBounds(180,181,AreaW-180,57);
+                request.Text="Отправьте этот адрес из VPN только напарнику.";
+            }
+            vpnCopySeen=true;
+            return;
+        }
+        if(roomCancelled && line.StartsWith("@",StringComparison.Ordinal))return;
         if (action=="fps" && working && line=="@fps-empty") { fpsEmpty=true; return; }
         if (action=="fps" && working && line.StartsWith("@fps ",StringComparison.Ordinal)) {
             ReadPerformanceSample(line.Substring(5));
@@ -684,8 +765,9 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             if(v.Length==4)hint.Text="Участок "+v[1]+" из "+v[2]+"   ·   "+v[3]+"\nНе сворачивайте окно игры во время замера.";
             return;
         }
-        if(line.StartsWith("@copy ") || line.StartsWith("@pair ") || line=="@invite" ||
-           line=="@response" || line=="@confirm" || line=="@join"){
+        bool roomPrompt=line=="@invite" || line=="@response" || line=="@publicip" ||
+            line=="@directinvite" || line=="@iroh-invite";
+        if(line.StartsWith("@copy ") || line.StartsWith("@pair ") || roomPrompt || line=="@confirm" || line=="@join"){
             telemetry.Visible=false; request.Visible=true;
         }
         if (line == "@cancellable") {
@@ -696,23 +778,29 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
         }
         if (line.StartsWith("@copy ")) {
             shareCode = line.Substring(6);
-            if(action=="web-host" && shareCode.StartsWith("ORB1-H-"))Status("web_invite");
+            if(action=="web-host")Status("web_invite");
+            if(RelayRoom)hint.Text="Отправьте код только напарнику. На втором ПК выберите «Комната» → «Присоединиться». Дождитесь шести цифр для сверки.";
+            else if(DirectRoom)hint.Text="Отправьте этот код комнаты только напарнику. В коде есть ваш IP-адрес. На втором ПК выберите «По IP» → «Присоединиться».";
             copy.Text = action == "web-host" ? "Копировать код" : "Копировать ответ";
             pair.Visible = false;
             copy.Visible = true;
             request.SetBounds(180,181,AreaW-180,57);
-            request.Text = "Скопируйте код и передайте его только напарнику.";
+            request.Text = (RelayRoom || DirectRoom) ? "Жду напарника. Вводить ответ не нужно." : "Скопируйте код и передайте его только напарнику.";
             return;
         }
-        if (line == "@invite" || line == "@response") {
-            transfer = line == "@invite" ? "ORB1-H-" : "ORB1-J-";
+        if (roomPrompt) {
+            transfer = line;
             confirming = false;
             answer.Visible = submit.Visible = true;
             answer.Clear();
             answer.Focus();
-            submit.Text = "Подключиться";
+            submit.Text = line=="@publicip"?"Получить код":"Подключиться";
             if (!copy.Visible) request.SetBounds(0,181,AreaW,57);
-            request.Text = line == "@invite" ? "Вставьте приглашение ведущего в поле ниже." : "Вставьте ответ напарника в поле ниже.";
+            request.Text = line=="@publicip" ? "Введите свой внешний IPv4 без номера порта." :
+                line=="@iroh-invite" ? "Вставьте приглашение WWQ1- от ведущего." :
+                line=="@directinvite" ? "Вставьте код комнаты IP1- от ведущего." :
+                line=="@invite" ? "Вставьте приглашение ведущего в поле ниже." : "Вставьте ответ напарника в поле ниже.";
+            answer.AccessibleName=request.Text;
             AcceptButton = submit;
             return;
         }
@@ -735,6 +823,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             if (!confirming) {
                 request.SetBounds(0,181,AreaW,57);
                 request.Text = "Введите номер комнаты, IPv4 ведущего или R для повторного поиска.";
+                answer.AccessibleName=request.Text;
                 answer.Clear();
                 answer.Focus();
                 AcceptButton = submit;
@@ -746,8 +835,8 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
                 lobbyReady=true;
                 PublishPresence();
             }
-            cancel.Visible = false;
-            pair.Text = request.Text = "";
+            cancel.Visible = copy.Visible = false;
+            shareCode = pair.Text = request.Text = "";
             hint.Text = "Дождитесь стартового экрана на обоих ПК, нажмите пробел и выберите локальную игру (Play Local). Уровень запускает ведущий.";
             line = "Оба игрока подключены. Проверяю обмен пакетами через UDP…";
         }
@@ -785,6 +874,8 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             p.StartInfo.EnvironmentVariables["PYTHONUTF8"] = "1";
             p.StartInfo.EnvironmentVariables["WITCHWARE_OFFLINE"] = "1";
             p.StartInfo.EnvironmentVariables["WITCHWARE_FX_DIR"] = LauncherDirectory;
+            p.StartInfo.EnvironmentVariables["WITCHWARE_ROOM"] = RelayRoom?"1":"0";
+            p.StartInfo.EnvironmentVariables["WITCHWARE_DIRECT"] = DirectRoom?"1":"0";
             DataReceivedEventHandler write = delegate(object s, DataReceivedEventArgs e) {
                 if (e.Data != null && !IsDisposed) BeginInvoke(new Action<string>(Line), e.Data);
             };
@@ -867,7 +958,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             else {
                 cmd += Q(Path.Combine(Tools,"bridge.py")) + " " + what;
                 if (source != null) cmd += " --source " + Q(source);
-                if (what.StartsWith("web-") && !File.Exists(Path.Combine(Environment.SystemDirectory,"msvcp140.dll"))) {
+                if (what.StartsWith("web-") && !RelayRoom && !File.Exists(Path.Combine(Environment.SystemDirectory,"msvcp140.dll"))) {
                     string redist = Path.Combine(Tools,@"redist\vc_redist.x64.exe");
                     if (MessageBox.Show(this, "Для WebRTC нужен Microsoft Visual C++ x64. Открыть официальный установщик из комплекта?",
                                         Brand, MessageBoxButtons.YesNo) == DialogResult.Yes) Open(redist);
@@ -885,7 +976,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             }
             var result = await Child(Py, cmd);
             if (result == 2 && what=="series") { cancelled=true;Line("Сохранены завершённые замеры.");return; }
-            if (!cancel.Enabled && cancel.Visible && (what.EndsWith("host") || what.EndsWith("join")) && !preparingForPlay) {
+            if (roomCancelled) {
                 cancelled=true; Line("Подключение отменено.");return;
             }
             if (result == 2 && !cancel.Enabled && (what == "prepare" || what == "install" || what=="series" || preparingForPlay)) {

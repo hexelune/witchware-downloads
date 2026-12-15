@@ -50,11 +50,17 @@ class Cancelled(Exception):
     pass
 
 
-def servers():
+def servers(check=lambda:None):
     # Optional short-lived TURN user/passwords belong to each player, never in the installer.
-    result = ["stun:stun.cloudflare.com:3478"]
+    from ice_select import select_stun
     path = HERE / "ice.txt"
-    if path.exists():
+    if not path.exists():
+        result = select_stun(check)
+        if result:
+            print("STUN ответил. Ищу прямой маршрут к напарнику.", flush=True)
+        else:
+            print("Нет ответа от обоих STUN. Проверю доступные локальные адреса и IPv6.", flush=True)
+    else:
         result = [s.strip() for s in path.read_text(encoding="utf-8-sig").splitlines()
                   if s.strip() and not s.lstrip().startswith("#")]
         if (len(result) > 3 or sum(s.startswith("stun:") for s in result) > 1
@@ -72,14 +78,29 @@ def pack(sdp, prefix):
 
 
 def unpack(code, prefix):
-    if not code.startswith(prefix) or len(code) > 8192:
+    if not isinstance(code, str) or len(code) > 8192:
         raise ValueError("Скопируйте целиком код из окна напарника.")
     try:
-        unpacker = zlib.decompressobj()
-        token = code[len(prefix):]
-        raw = base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_", validate=True)
-        sdp = unpacker.decompress(raw, MAX_SDP + 1).decode("ascii")
-        if (not unpacker.eof or unpacker.unused_data or len(sdp) > MAX_SDP or "\0" in sdp
+        if code.startswith("ORB2-"):
+            import sdp_code
+            sdp = sdp_code.decode(code, prefix)
+        elif code.startswith(prefix):
+            unpacker = zlib.decompressobj()
+            token = code[len(prefix):]
+            raw = base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_", validate=True)
+            sdp = unpacker.decompress(raw, MAX_SDP + 1).decode("ascii")
+            if not unpacker.eof or unpacker.unused_data:
+                raise ValueError()
+        else:
+            raise ValueError()
+        return validate_sdp(sdp)
+    except (ValueError, IndexError, UnicodeError, zlib.error):
+        raise ValueError("Приглашение повреждено или не поддерживается этой версией.") from None
+
+
+def validate_sdp(sdp):
+    try:
+        if (len(sdp) > MAX_SDP or "\0" in sdp
                 or not sdp.startswith("v=0") or sdp.count("m=") != 1
                 or "m=application " not in sdp or "webrtc-datachannel" not in sdp
                 or not re.search(r"(?im)^a=fingerprint:sha-256 (?:[0-9a-f]{2}:){31}[0-9a-f]{2}\r?$",sdp)):
@@ -560,9 +581,16 @@ class Console:
 
 
 class Tunnel:
-    def __init__(self, host, console, config, *, compatibility=None):
-        from rtc import Peer
+    def __init__(self, host, console, config, *, compatibility=None, direct=False, room=False):
+        if room and direct:
+            raise ValueError("Выберите один режим подключения.")
+        if room:
+            from iroh_room import Peer
+        else:
+            from rtc import Peer
+        self.room = room
         self.host, self.console = host, console
+        self.direct, self.loopback = direct, config is None
         self.compatibility = compatibility
         self.role = 1 if host else 2
         self.local = "127.0.0." + str(self.role)
@@ -584,7 +612,13 @@ class Tunnel:
             # A socket timeout applies to both directions. Keep the 200 ms
             # idle wait in the reader only, never on every delivery to the game.
             self.sock.setblocking(False)
-            self.rtc = Peer(host, config or [], self.receive, _loopback=config is None)
+            if room:
+                self.rtc = Peer(host, self.receive, _loopback=self.loopback)
+            elif direct and host:
+                from direct_room import PORT
+                self.rtc = Peer(True, [], self.receive, _loopback=self.loopback, bind_port=PORT)
+            else:
+                self.rtc = Peer(host, config or [], self.receive, _loopback=self.loopback)
         except BaseException:
             self.sock.close()
             raise
@@ -750,26 +784,42 @@ class Tunnel:
             raise ValueError("Напарник перезапустил комнату или использует другую версию.")
 
     def pair(self):
-        print("Подготовка прямого соединения…",flush=True)
-        if self.host:
-            offer = pack(self.rtc.offer(), "ORB1-H-")
-            print("@copy " + offer,flush=True)
+        print("Открываю комнату…" if self.room else "Подготовка прямого соединения…",flush=True)
+        if self.room:
+            self.rtc.exchange(self.console)
+        elif self.direct:
+            import direct_room
+            direct_room.exchange(self.rtc, self.console, self.host, validate_sdp, test=self.loopback)
+        elif self.host:
+            offer = self.rtc.offer()
+            import sdp_code
+            invite = pack(offer, "ORB1-H-") if self.loopback else sdp_code.encode(offer, "ORB1-H-")
+            print("@copy " + invite, flush=True)
             answer = self.console.ask("@response")
             self.rtc.accept(unpack(answer, "ORB1-J-"))
         else:
             offer = self.console.ask("@invite")
-            answer = pack(self.rtc.answer(unpack(offer, "ORB1-H-")), "ORB1-J-")
+            sdp = self.rtc.answer(unpack(offer, "ORB1-H-"))
+            import sdp_code
+            encode = sdp_code.encode if offer.startswith("ORB2-H-") else pack
+            answer = encode(sdp, "ORB1-J-")
             print("@copy " + answer,flush=True)
             print("Отправьте ответ ведущему. Он должен вставить его в своё окно.",flush=True)
-        deadline = time.monotonic() + 180
+        deadline = time.monotonic() + 35
         while True:
             self.console.check()
             try:
                 self.rtc.wait_open(timeout=.5)
                 break
-            except TimeoutError:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("Нет прямого маршрута. Проверьте обмен кодами или используйте TURN либо частную VPN.")
+            except (TimeoutError, ConnectionError) as exc:
+                if isinstance(exc, TimeoutError) and time.monotonic() < deadline:
+                    continue
+                if self.room:
+                    raise ConnectionError("Комната недоступна. Создайте новое приглашение или выберите «Интернет».") from None
+                if self.direct:
+                    raise ConnectionError("Приглашение принято, но UDP не прошёл. Ведущему нужен доступный UDP 47017.") from None
+                raise ConnectionError("Обмен кодами завершён, но канал не открылся. Создайте новую комнату "
+                                      "и сразу вставьте ответ. Если повторится, выберите «Комната» на обоих ПК.") from None
         # Keep the 32-byte nonce and meter prefix for beta.4. At least
         # 128 fresh random bits remain. Only two new peers exchange info.
         prefix = _INFO_NONCE if self.compatibility else _METER
@@ -834,7 +884,13 @@ class Tunnel:
 
 def play(launch, args, *, local_test=False):
     ui = Console()
-    session = Tunnel(args.role=="host",ui,None if local_test else servers(),
+    room = not local_test and os.environ.get("WITCHWARE_ROOM") == "1"
+    direct = not local_test and os.environ.get("WITCHWARE_DIRECT") == "1"
+    try:
+        config = None if local_test else [] if direct or room else servers(ui.check)
+    except Cancelled:
+        return 0
+    session = Tunnel(args.role=="host",ui,config,direct=direct,room=room,
                      compatibility=getattr(args, "compatibility", None))
 
     @contextmanager

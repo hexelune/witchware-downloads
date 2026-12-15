@@ -190,7 +190,7 @@ def _route(local, remote):
 
 
 class Peer:
-    def __init__(self, host: bool, servers: list[str], on_datagram, *, _loopback=False):
+    def __init__(self, host: bool, servers: list[str], on_datagram, *, _loopback=False, bind_port=None):
         global _lib
         if not callable(on_datagram):
             raise TypeError("on_datagram должен принимать пакет bytes.")
@@ -199,6 +199,10 @@ class Peer:
         addresses = (_s * len(servers))(*(uri.encode("utf-8") for uri in servers))
         config = _Config(iceServers=addresses, iceServersCount=len(servers),
                          disableAutoNegotiation=True, maxMessageSize=_MAX)
+        if bind_port is not None:
+            if not host or servers or not 1024 <= bind_port <= 65535:
+                raise ValueError("Неверная конфигурация комнаты.")
+            config.portRangeBegin = config.portRangeEnd = bind_port
         if _loopback:
             config.bindAddress = b"127.0.0.1"
         self._host = host

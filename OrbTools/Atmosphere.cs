@@ -15,8 +15,8 @@ internal sealed partial class OrbitalsPC {
     Tab soundTab,systemTab;
     CheckBox atmosphereCheck;
     bool atmosphere=true,inGame;
-    static readonly string[] allowedModes={"offline","web-host","web-join","host","join"};
-    static readonly string[] modeNames={"Локально","Ведущий в интернете","Вход через интернет","Ведущий в LAN","Вход по LAN"};
+    static readonly string[] allowedModes={"offline","web-host","web-join","host","join","ip-host","ip-join","room-host","room-join"};
+    static readonly string[] modeNames={"Локально","Ведущий в интернете","Вход через интернет","Ведущий в LAN","Вход по LAN","Ведущий по IP","Вход по IP","Создать комнату","Войти в комнату"};
     string lastMode="";
     int portraitResult=-1,forcedPose=-1,lastPose=-1,skyTheme,glow,catTicks;
     readonly Bitmap[] portraits=new Bitmap[10];
@@ -52,17 +52,25 @@ internal sealed partial class OrbitalsPC {
         return false;
     }
     void RememberMode(){
-        if(Array.IndexOf(allowedModes,action)<0 || action==lastMode)return;
-        lastMode=action;
+        string mode=RelayRoom ? (action=="web-host"?"room-host":"room-join") :
+            DirectRoom ? (action=="web-host"?"ip-host":"ip-join") : action;
+        if(Array.IndexOf(allowedModes,mode)<0 || mode==lastMode)return;
+        lastMode=mode;
         WriteAtelier(ModeFile,lastMode);
     }
     void RepeatMode(){
         if(working || !home.Visible || !playHub.Visible || Array.IndexOf(allowedModes,lastMode)<0)return;
-        if(lastMode!="offline"){
-            online.Checked=lastMode.StartsWith("web-",StringComparison.Ordinal);
-            localNet.Checked=!online.Checked;
+        // Re-opening this tab keeps the n0 / UPnP notice visible before connecting.
+        if(lastMode.StartsWith("room-",StringComparison.Ordinal)){
+            roomNet.Checked=true;
+            NetworkPage();
+            return;
         }
-        Run(lastMode);
+        bool direct=lastMode.StartsWith("ip-",StringComparison.Ordinal);
+        if(direct)directNet.Checked=true;
+        else if(lastMode.StartsWith("web-",StringComparison.Ordinal))online.Checked=true;
+        else if(lastMode!="offline")localNet.Checked=true;
+        Run(direct?"web-"+lastMode.Substring(3):lastMode);
     }
     void BuildHub() {
         atmosphereButton=Btn(this,"",AreaX,3,155,32,Ink,()=>SetAtmosphere(!atmosphere),"shaders");
@@ -161,10 +169,11 @@ internal sealed partial class OrbitalsPC {
         playHub.Visible=false;
         netPane.Visible=true;
         title.Text="Игра по сети";
+        hint.Parent=netPane;
         hint.SetBounds(0,57,AreaW,56);
         hint.BringToFront();
         HomeHint();
-        (online.Checked?online:localNet).Select();
+        (roomNet.Checked?roomNet:online.Checked?online:directNet.Checked?directNet:localNet).Select();
     }
     void CompatibilityLine(string raw){
         if(!working || action==null || !(action.EndsWith("host") || action.EndsWith("join")) || raw.Length>140)return;

@@ -559,6 +559,8 @@ def lobby_for_gui(compatibility=None):
             raise mod.Cancelled()
         return select.select(*args)
 
+    vpn_addresses = set()
+
     def log(line, **kwargs):
         line = line.strip()
         if "Pairing number" in line:
@@ -566,8 +568,13 @@ def lobby_for_gui(compatibility=None):
         elif "Open lobby" in line:
             emit("Открыта комната   " + line.split()[0])
         elif "address for direct join" in line:
-            emit(line.split()[0] + "   " + line.split()[-1])
+            kind, address = line.split()[0], line.split()[-1]
+            if kind in ("Radmin","Tailscale"):
+                vpn_addresses.add(address)
+            emit(kind + "   " + address)
         elif line.startswith("Waiting for player 2"):
+            if len(vpn_addresses) == 1:
+                emit("@vpncopy " + next(iter(vpn_addresses)))
             emit("Жду второго игрока. На его ПК выберите «Присоединиться».")
         elif line.startswith("Searching for"):
             emit("Ищу открытые комнаты…")

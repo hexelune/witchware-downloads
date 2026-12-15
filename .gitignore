@@ -17,6 +17,8 @@
 *.dmp
 *.zip
 *.nupkg
+*.whl
+OrbTools/redist/iroh-*/
 *.conda
 *.pdb
 *.py[cod]

@@ -1,6 +1,9 @@
 // Hex3lune's WitchWare. AGPL-3.0 with the terms of Liftoff-Dev/NOTICE.txt.
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Drawing;
 using System.IO;
 using System.IO.Compression;
@@ -240,35 +243,97 @@ internal sealed partial class OrbitalsPC {
         return path;
     }
 
-    // Run only the mover embedded in this EXE. A manually selected folder must
-    // contain the exact interpreter shipped with our kit, including all its modules.
-    static byte[] VerifiedMover(string folder) {
+    // Never use a manually chosen folder as a code source. The active folder
+    // alone may have its Python tree rebuilt, preserving the old one in full.
+    static bool CheckMovePython(string folder,ZipArchive kit,ZipArchive zip,bool active) {
         string home=Path.Combine(folder,"Liftoff-Dev");
         string py=Path.Combine(home,"python");
         CheckRecoveryPath(py);
-        if(File.Exists(Path.Combine(home,"pyvenv.cfg")))throw new IOException("Обнаружена сторонняя среда Python.");
+        string config=Path.Combine(home,"pyvenv.cfg");
+        CheckRecoveryPath(config);
+        if(File.Exists(config) || Directory.Exists(config))throw new IOException("Обнаружена сторонняя среда Python.");
+        if(!KnownInstallAt(folder,kit))throw new IOException("Не удалось подтвердить, что это установка WitchWare.");
+        var extras=PythonExtras(py,zip);
+        if(extras!=null && extras.Count==0)return false;
+        // Bytecode is never whitelisted for execution. It can only trigger a
+        // backed-up replacement after the original package files all match.
+        if(active && At(folder,Root) && extras!=null && extras.All(path=>
+                path.EndsWith(".pyc",StringComparison.OrdinalIgnoreCase) &&
+                String.Equals(Path.GetFileName(Path.GetDirectoryName(path)),"__pycache__",StringComparison.OrdinalIgnoreCase)))
+            return true;
+        throw new IOException("Python отличается от комплекта. Проверьте файлы установки.");
+    }
+    static bool MoveRequiresRecovery(string source) {
         using(var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream("Kit.zip"))
         using(var kit=new ZipArchive(resource,ZipArchiveMode.Read))
-        using(var data=new MemoryStream()) {
-            using(var src=kit.GetEntry("OrbTools/redist/python.nupkg").Open())src.CopyTo(data);
-            data.Position=0;
-            using(var zip=new ZipArchive(data,ZipArchiveMode.Read,true))
-                if(!MatchesPython(py,zip))throw new IOException("Python отличается от комплекта. Проверьте файлы установки.");
-            using(var output=new MemoryStream()) {
-                using(var src=kit.GetEntry("OrbTools/relocate.py").Open())src.CopyTo(output);
-                return output.ToArray();
+        using(var zip=BundledPython(kit))
+            return CheckMovePython(source,kit,zip,true);
+    }
+    static string MoverDirectory(string from,string to) {
+        string temp=LocalPath(Path.GetTempPath(),true);
+        if(new[]{from,to}.Any(path=>At(temp,path) ||
+            temp.StartsWith(path.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase)))
+            throw new IOException("Временная папка Windows не должна находиться внутри папки игры.");
+        string work=Path.Combine(temp,"ww-"+Guid.NewGuid().ToString("N"));
+        if(File.Exists(work) || Directory.Exists(work))throw new IOException("Не удалось создать временную папку.");
+        var access=new DirectorySecurity();
+        access.SetAccessRuleProtection(true,false);
+        using(var current=WindowsIdentity.GetCurrent())
+            access.AddAccessRule(new FileSystemAccessRule(current.User,FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit,PropagationFlags.None,AccessControlType.Allow));
+        Directory.CreateDirectory(work,access);
+        CheckRecoveryPath(work);
+        return work;
+    }
+    static void ReleaseMover(string work,ZipArchive zip) {
+        // Only remove the pinned files we extracted. Never recurse into an
+        // unexpected tree, replacement junction or directory outside the stage.
+        try {
+            string stage=Path.Combine(work,"python");
+            var dirs=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var entry in zip.Entries) {
+                if(!entry.FullName.StartsWith("tools/",StringComparison.Ordinal) || entry.Name=="")continue;
+                string path=Path.GetFullPath(Path.Combine(stage,entry.FullName.Substring(6)));
+                if(!path.StartsWith(stage+"\\",StringComparison.OrdinalIgnoreCase))return;
+                CheckRecoveryPath(path);
+                if(MatchesEntry(path,entry))File.Delete(path);
+                for(string d=Path.GetDirectoryName(path);d.Length>stage.Length;d=Path.GetDirectoryName(d))dirs.Add(d);
             }
-        }
+            foreach(string d in dirs.OrderByDescending(x=>x.Length))
+                if(Directory.Exists(d))Directory.Delete(d,false);
+            CheckRecoveryPath(stage);
+            if(Directory.Exists(stage))Directory.Delete(stage,false);
+            Directory.Delete(work,false);
+        } catch(IOException){} catch(UnauthorizedAccessException){}
     }
     static void MoveFiles(string from,string to,string mode,IProgress<int> meter) {
-        string basePath=mode=="copy"?from:to;
-        byte[] code=VerifiedMover(basePath);
-        var info=new ProcessStartInfo(Path.Combine(basePath,@"Liftoff-Dev\python\python.exe"),
-            "-I -B -X utf8 -u - --mode "+mode+" --source "+Q(from.TrimEnd('\\'))+" --target "+Q(to.TrimEnd('\\'))) {
-            WorkingDirectory=basePath,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
+        if(mode!="copy" && mode!="cleanup" && mode!="relink")throw new ArgumentException("Недопустимая операция.");
+        using(var resource=Assembly.GetExecutingAssembly().GetManifestResourceStream("Kit.zip"))
+        using(var kit=new ZipArchive(resource,ZipArchiveMode.Read))
+        using(var zip=BundledPython(kit)) {
+            CheckMovePython(mode=="copy"?from:to,kit,zip,false);
+            byte[] code;
+            using(var output=new MemoryStream()) {
+                using(var src=kit.GetEntry("OrbTools/relocate.py").Open())src.CopyTo(output);
+                code=output.ToArray();
+            }
+            string work=MoverDirectory(from,to);
+            try {
+                string stage=Path.Combine(work,"python");
+                ExtractInterpreter(stage,zip);
+                RunMover(stage,code,from,to,mode,meter);
+            } finally {ReleaseMover(work,zip);}
+            if(mode!="cleanup")CheckMovePython(to,kit,zip,false);
+        }
+    }
+    static void RunMover(string stage,byte[] code,string from,string to,string mode,IProgress<int> meter) {
+        var info=new ProcessStartInfo(Path.Combine(stage,"python.exe"),
+            "-I -B -S -X utf8 -u - --mode "+mode+" --source "+Q(from.TrimEnd('\\'))+" --target "+Q(to.TrimEnd('\\'))) {
+            WorkingDirectory=stage,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,
             RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,
             StandardErrorEncoding=Encoding.UTF8
         };
+        info.EnvironmentVariables["PATH"]=Environment.SystemDirectory;
         using(var child=Process.Start(info)) {
             Task<string> errors=child.StandardError.ReadToEndAsync();
             using(var input=child.StandardInput.BaseStream)input.Write(code,0,code.Length);
@@ -374,6 +439,16 @@ internal sealed partial class OrbitalsPC {
                     if(IsDisposed || !active)return;
                     meter.Value=n;status.Text=step+"   ·   "+n+"%";
                 });
+                if(moving && await Task.Run(()=>MoveRequiresRecovery(source))) {
+                    if(!app.EnsureActivation(true,this)){
+                        status.Text="Перенос отменён. Путь к игре не изменён.";
+                        meter.Visible=false;
+                        return;
+                    }
+                    status.Text="Восстанавливаю Python из лаунчера…";
+                    string saved=await Task.Run((Func<string>)PrepareInterpreter);
+                    if(saved!=null)note.Text="Прежние файлы Python сохранены в Orbitals_components.";
+                }
                 status.Text=step+"…";
                 await Task.Run(()=>MoveFiles(source,dest,moving?"copy":"relink",progress));
                 ValidateGameFolder(dest);

@@ -82,3 +82,7 @@ https://github.com/conda-forge/m2-conda-epoch-feedstock
 
 zstd 1.5.7 (BSD-3-Clause) https://github.com/facebook/zstd
 libzlib 1.3.2 (Zlib) https://github.com/madler/zlib
+
+iroh 1.2.0 for Windows x64, n0 contributors, MIT OR Apache-2.0
+https://pypi.org/project/iroh/1.2.0/ · https://github.com/n0-computer/iroh-ffi
+The original wheel includes both licenses. Used only in optional one-invite rooms.

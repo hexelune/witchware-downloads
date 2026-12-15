@@ -527,13 +527,41 @@ def select_runtime(command, exe, frames, display="game"):
     return result
 
 
+def renderer_paths(exe, env):
+    """The Win32 renderer takes ANSI getenv bytes for UTF-8 cache APIs.
+    Give it ASCII names relative to the game's working directory. Preserve
+    absolute Unicode paths in the installer, cache checks and parent process.
+    """
+    if not WINDOWS or str(exe.parent).isascii():
+        return env
+    result = env.copy()
+    game = exe.parent
+    stem = "Orbitals" if exe.stem in ("Orbitals_Sync", "Orbitals_Wait") else exe.stem
+    result.setdefault("NXRT_VK_CACHE_DIR", str(game / (stem + "_nvn") / "vk"))
+    for name in ("NXRT_SHADER_CACHE", "NXRT_SHADER_DUMP", "NXRT_VK_CACHE_DIR",
+                 "NXRT_VK_PIPELINE_SEED"):
+        value = result.get(name)
+        if not value or value.isascii():
+            continue
+        if not os.path.isabs(value):
+            raise ValueError("Для кэша шейдеров используйте путь латиницей.")
+        try:
+            relative = os.path.relpath(value, game)
+        except ValueError:  # different volumes
+            relative = value
+        if not relative.isascii():
+            raise ValueError("Не удалось открыть путь к шейдерам. Выберите папку кэша латиницей.")
+        result[name] = relative
+    return result
+
+
 @contextmanager
 def _game_process(command, exe, env):
     # Only the actual renderer goes through here, never the preflight
     # --check-lan process or the shader tools. Popen waits in __exit__.
     announced = False
     try:
-        with subprocess.Popen(command, cwd=exe.parent, env=env) as proc:
+        with subprocess.Popen(command, cwd=exe.parent, env=renderer_paths(exe, env)) as proc:
             if env.get("WITCHWARE_LIFETIME") == "1":
                 print(f"@game-started {proc.pid}", flush=True)
                 announced = True
@@ -778,7 +806,7 @@ def launch(args):
             make_overlay(Path(folder), data, args.role == "host", local, peer)
             env["SWR_ROMFS_EXTRA_OVERLAY"] = folder
             return run_game(command, exe, env, args.role == "host", args.frames)
-        code = subprocess.run(command, cwd=exe.parent, env=env, check=False).returncode
+        code = subprocess.run(command, cwd=exe.parent, env=renderer_paths(exe, env), check=False).returncode
         print("SDK round trip passed. Gameplay was not run." if code == 0
               else f"SDK check failed ({code}). Inspect the runtime log on both PCs.")
         return code

@@ -24,11 +24,12 @@ SOURCES = ("maintenance.py", "Service.cs", "level.py", "six_levels.py", "build.p
            "PadDrawing.cs", "pad_art.py", "art/xbox_l.bgra", "art/xbox_r.bgra",
            "kit-files.txt", "app.manifest", "test_pair.py", "check.py", "presence.py", "chapters.py", "game_status.py", "game_health.py", "effects.py",
            "incident_scan.py", "incident_network.py", "incident_store.py", "incident_watch.py",
-           "internet.py", "rtc.py", "rtc/LICENSE", "rtc/share/licenses/libjuice.txt",
+           "internet.py", "rtc.py", "ice_select.py", "sdp_code.py", "direct_room.py", "iroh_room.py", "rtc/LICENSE", "rtc/share/licenses/libjuice.txt",
            "rtc/share/licenses/libsrtp.txt", "rtc/share/licenses/OpenSSL.txt",
            "rtc/share/licenses/usrsctp.txt", "redist/COPYING-ooz.txt","redist/NOTICE.txt")
 
 COMPONENTS = {
+    "redist/iroh-1.2.0-py3-none-win_amd64.whl": "1eedafeb906f57d4252b69379673b039894e28a35bbb9b54ddfdcae83411cfa5",
     "redist/binutils_impl_win-64-2.46.1-default_ha84baeb_103.conda": "4f165824588d2600d202efc14727a5360f75508134a58b12943104f4731c696f",
     "redist/binutils_win-64-2.46.1-default_hd1c8def_103.conda": "85a13f3a1d16b771cdf39715470789eb43981f2900ea5b4bbb0ef90b5301f2e3",
     "redist/gcc-impl.wwpack": "e08e8259ff2cbb0b8cce6afd7af009ef02f0ddd660b363a9157eb55e1f499117",
@@ -226,7 +227,11 @@ def main():
             for name in SOURCES:
                 audit_file("OrbTools/" + name, TOOLS / name)
                 z.write(TOOLS / name, "OrbTools/" + name)
-            start, length = write_components(z, TOOLS, COMPONENTS)
+            # Keep the byte-identical compiler block reusable by beta.16.
+            # The optional room runtime ships separately inside the same verified kit.
+            room = {k:v for k,v in COMPONENTS.items() if k.endswith(".whl")}
+            write_components(z, TOOLS, room)
+            start, length = write_components(z, TOOLS, {k:v for k,v in COMPONENTS.items() if k not in room})
         finish_kit(archive, start, length)
         output = BASE / "Hex3lune's Witchware.exe"
         ico = TOOLS / "art/discord/witchware.ico"
