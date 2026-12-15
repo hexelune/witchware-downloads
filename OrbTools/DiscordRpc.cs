@@ -15,14 +15,17 @@ using Fields = System.Collections.Generic.Dictionary<string, object>;
 internal sealed class DiscordRpc : IDisposable
 {
     const int MaxBody = 65536;
+    const int SubscribeAttempts = 3;
     const int Handshake = 0, Frame = 1, Close = 2, Ping = 3, Pong = 4;
     const string RoomPrefix = "WWQ1-";
 #if DISCORD_RPC_MOCK
     // The test binary can only connect to a fresh, private server in its own test.
     internal static readonly string MockName = "Orbitals-CSharp-Mock-" + Guid.NewGuid().ToString("N");
     const int PollMs = 5, UpdateMs = 15, RetryMs = 80, RejectMs = 120, TimeoutMs = 1000;
+    const int SubscribeRetryMs = 100;
 #else
     const int PollMs = 200, UpdateMs = 3000, RetryMs = 8000, RejectMs = 60000, TimeoutMs = 12000;
+    const int SubscribeRetryMs = 2000;
 #endif
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
     readonly object gate = new object();
@@ -39,10 +42,22 @@ internal sealed class DiscordRpc : IDisposable
     Activity wanted;
     bool clearRequired;
     long shutdownDeadline;
-    volatile bool stopping;
+    volatile bool stopping, subscribed;
     string reported, inviteStatus;
     internal volatile string LastDetails;
     long nextJoin, joinEpoch;
+
+    // Publishing a card and receiving invitations are independent RPC operations.
+    // Do not infer either of these from an "active" activity acknowledgement.
+    internal bool JoinSubscribed { get { return subscribed && !stopping; } }
+    internal bool JoinReady
+    {
+        get
+        {
+            lock (gate) return JoinSubscribed && join != null && wanted != null &&
+                               wanted.AllowJoin && clock.ElapsedMilliseconds >= nextJoin;
+        }
+    }
 
     // No managed type names from an IPC peer are allowed in incoming JSON.
     sealed class NoTypes : JavaScriptTypeResolver
@@ -249,7 +264,11 @@ internal sealed class DiscordRpc : IDisposable
             int retry = RetryMs;
             try
             {
-                using (SafeFileHandle handle = Open()) Session(handle);
+                using (SafeFileHandle handle = Open())
+                {
+                    try { Session(handle); }
+                    finally { subscribed = false; }
+                }
             }
             catch (Rejected) { Report("rejected"); retry = RejectMs; }
             catch (Exception) { Report("waiting"); }
@@ -409,7 +428,7 @@ internal sealed class DiscordRpc : IDisposable
     {
         Reader reader = new Reader();
         Send(pipe, Handshake, new { v = 1, client_id = id });
-        bool ready = false, named = true, subscribed = false, attempted = false;
+        bool ready = false, named = true;
         bool invitation = false, invitesSupported = true, published = false, assets = true, extended = true;
         string pending = null, subscription = null, earlyJoin = null;
         long earlyEpoch = 0;
@@ -417,7 +436,8 @@ internal sealed class DiscordRpc : IDisposable
         bool watchAssets = true, watchName = true;
         Activity sent = null, suppressedWatch = null;
         long deadline = clock.ElapsedMilliseconds + TimeoutMs, nextUpdate = 0, subscribeUntil = 0;
-        int burst = 0;
+        int burst = 0, subscribeAttempts = 0;
+        long nextSubscribe = 0;
         for (;;)
         {
             if (stopping && (!ready || !published || (sent == Menu && pending == null) ||
@@ -425,6 +445,7 @@ internal sealed class DiscordRpc : IDisposable
             int op;
             byte[] body;
             bool received = reader.Poll(pipe, clock.ElapsedMilliseconds, out op, out body);
+            bool subscriptionFailed = subscription != null && clock.ElapsedMilliseconds >= subscribeUntil;
             if (received && op == Ping) Write(pipe, Pong, body);
             else if (received && (op == Frame || op == Close))
             {
@@ -448,9 +469,7 @@ internal sealed class DiscordRpc : IDisposable
                 {
                     if (subscription != null && nonce == subscription)
                     {
-                        subscription = null;
-                        earlyJoin = null;
-                        invitesSupported = false;
+                        subscriptionFailed = true;
                     }
                     else if (pending != null && nonce == pending)
                     {
@@ -485,14 +504,18 @@ internal sealed class DiscordRpc : IDisposable
                     else if (nonce == null || !ready) throw new Rejected();
                 }
                 else if (cmd == "DISPATCH" && evt == "READY") ready = true;
-                else if (subscription != null && cmd == "SUBSCRIBE" && nonce == subscription && kind == null)
+                else if (subscription != null && cmd == "SUBSCRIBE" && nonce == subscription && !subscriptionFailed)
                 {
-                    object acknowledged = Get(Get(message, "data") as Fields, "evt");
-                    subscribed = acknowledged == null || (acknowledged as string) == "ACTIVITY_JOIN";
-                    if (!subscribed) invitesSupported = false;
-                    subscription = null;
-                    if (subscribed && earlyJoin != null) DeliverJoin(earlyJoin, earlyEpoch);
-                    earlyJoin = null;
+                    // A matching nonce alone is not proof of an event subscription.
+                    string acknowledged = Get(Get(message, "data") as Fields, "evt") as string;
+                    if (acknowledged == "ACTIVITY_JOIN" && (kind == null || evt == acknowledged))
+                    {
+                        subscription = null;
+                        subscribed = true;
+                        if (earlyJoin != null) DeliverJoin(earlyJoin, earlyEpoch);
+                        earlyJoin = null;
+                    }
+                    else subscriptionFailed = true;
                 }
                 else if (ready && (subscribed || subscription != null) &&
                          cmd == "DISPATCH" && evt == "ACTIVITY_JOIN")
@@ -566,22 +589,26 @@ internal sealed class DiscordRpc : IDisposable
                 if (invitation && pending != null) ReportInvite(sent, false);
                 throw new TimeoutException();
             }
-            if (subscription != null && now >= subscribeUntil)
+            if (subscriptionFailed)
             {
+                // Discard the failed attempt's nonce and any unconfirmed dispatch.
+                // The next attempt is independent and never replays an old invite.
                 subscription = null;
                 earlyJoin = null;
-                invitesSupported = false;
+                if (subscribeAttempts >= SubscribeAttempts) invitesSupported = false;
+                else nextSubscribe = now + SubscribeRetryMs * subscribeAttempts;
             }
-            if (ready && !attempted && (join != null || current.Invite) && !stopping)
+            if (ready && !subscribed && subscription == null && subscribeAttempts < SubscribeAttempts &&
+                now >= nextSubscribe && (join != null || current.Invite) && !stopping)
             {
-                attempted = true;
+                ++subscribeAttempts;
                 subscription = Guid.NewGuid().ToString("N");
                 subscribeUntil = now + TimeoutMs;
                 Send(pipe, Frame, new { cmd = "SUBSCRIBE", evt = "ACTIVITY_JOIN",
                                         args = new Fields(), nonce = subscription });
             }
             bool invite = current.Invite && subscribed && invitesSupported;
-            if (ready && (clearing || (!stopping && pending == null && (!current.Invite || subscription == null) &&
+            if (ready && (clearing || (!stopping && pending == null && (!current.Invite || invite || !invitesSupported) &&
                 (current != sent || invite != invitation) && now >= nextUpdate)))
             {
                 lock (gate)

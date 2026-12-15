@@ -47,8 +47,13 @@ internal sealed partial class OrbitalsPC {
         using(var form=new PadInspector(this,input)) {
             input.Test=form;
             try { form.ShowDialog(this); }
-            finally { input.Test=null; input.Unarm(); }
+            finally { xboxPulse.Stop(); input.Test=null; input.Unarm(); }
         }
+    }
+
+    static ushort TestMotorLevel(int percent) {
+        if(percent<1 || percent>100)return 0;
+        return (ushort)((65535*percent+50)/100);
     }
 
     enum PadCommand { None, Up, Down, Left, Right, Confirm, Back, Inspect, Vibrate }
@@ -307,9 +312,9 @@ internal sealed partial class OrbitalsPC {
                 }
             }
         }
-        internal bool Buzz(PadDevice d,int strength=100) {
-            return strength>0 && strength<=100 && d!=null && Devices.Contains(d)
-                && rumble(d.Handle,(ushort)(185*strength),(ushort)(120*strength),270)!=0;
+        internal bool Buzz(PadDevice d,int strength) {
+            ushort level=TestMotorLevel(strength);
+            return level>0 && d!=null && Devices.Contains(d) && rumble(d.Handle,level,level,270)!=0;
         }
     }
 
@@ -342,7 +347,8 @@ internal sealed partial class OrbitalsPC {
                     slot=i;
                 }
                 if(slot<0)return "Геймпад XInput не найден. Проверьте подключение.";
-                var motors=new Motors {Low=(ushort)(185*strength),High=(ushort)(120*strength)};
+                ushort level=TestMotorLevel(strength);
+                var motors=new Motors {Low=level,High=level};
                 if(!send(slot,motors))return "XInput не принял команду вибрации.";
                 active=slot;
                 try {
@@ -350,7 +356,7 @@ internal sealed partial class OrbitalsPC {
                     pulseId=token;
                     stop=new System.Threading.Timer(id=>{lock(gate)if(id==pulseId)Stop();},token,270,-1);
                 } catch {Stop();throw;}
-                return "Импульс отправлен через XInput  ·  "+strength+" %";
+                return "XInput принял команду  ·  "+strength+" %";
             }
         }
         object pulseId;
@@ -520,17 +526,14 @@ internal sealed partial class OrbitalsPC {
             if(prior!=Active || was!=Current)owner.AtelierInputRefresh();
             return command;
         }
-        internal bool Buzz() {
-            return Test!=null && HasFocus(Test) && started && sdl.Buzz(Current);
-        }
         internal bool TestStrength(int strength) {
-            return HasFocus(owner) && started && sdl.Buzz(Current,strength);
+            return (Test!=null?HasFocus(Test):HasFocus(owner)) && started && sdl.Buzz(Current,strength);
         }
         static void FindControls(Control root,List<Control> list) {
             foreach(Control c in root.Controls) {
                 if(!c.Visible || !c.Enabled)continue;
                 if(c.CanSelect && (c.TabStop || c is RadioButton) &&
-                   (c is ButtonBase || c is ComboBox || c is TrackBar || c is ListBox ||
+                   (c is ButtonBase || c is ComboBox || c is PadSlider || c is ListBox ||
                     (c is TextBox && !((TextBox)c).ReadOnly)))list.Add(c);
                 else if(c.HasChildren)FindControls(c,list);
             }
@@ -614,7 +617,7 @@ internal sealed partial class OrbitalsPC {
             if(command==PadCommand.Left || command==PadCommand.Right) {
                 int sign=command==PadCommand.Left?-1:1;
                 if(combo!=null) {Choose(combo,combo.SelectedIndex+sign,true);return;}
-                TrackBar slider=current as TrackBar;
+                PadSlider slider=current as PadSlider;
                 if(slider!=null) {
                     slider.Value=Math.Max(slider.Minimum,Math.Min(slider.Maximum,slider.Value+sign*slider.LargeChange));
                     return;
@@ -637,7 +640,9 @@ internal sealed partial class OrbitalsPC {
         string feedback="",drawnBattery;
         int drawnButtons;
         PadDevice drawn;
+        readonly OrbitalsPC app;
         internal PadInspector(OrbitalsPC owner,AtelierInputController source) {
+            app=owner;
             input=source;
             Text="Проверка геймпада";
             ClientSize=new Size(680,440);
@@ -650,7 +655,7 @@ internal sealed partial class OrbitalsPC {
             pulse=owner.Btn(this,"Вибрация",24,374,143,43,PanelColor,Buzz);
             pulse.Enabled=input.Current!=null;
             CancelButton=owner.Btn(this,"Готово",539,374,117,43,Ice,Close);
-            Deactivate+=delegate {input.Unarm();};
+            Deactivate+=delegate {owner.xboxPulse.Stop();input.Unarm();};
         }
         protected override void Dispose(bool disposing) {
             if(disposing) {
@@ -679,7 +684,8 @@ internal sealed partial class OrbitalsPC {
             Invalidate();
         }
         internal void Buzz() {
-            feedback=input.Buzz()?"Отправлен короткий импульс":"Вибрация недоступна";
+            if(!input.HasFocus(this))return;
+            feedback=app.PulseForInspector();
             Invalidate();
         }
         void Write(Graphics g,string value,int x,int y,int w,int h,Color color,Font font=null,

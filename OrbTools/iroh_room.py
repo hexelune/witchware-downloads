@@ -450,6 +450,8 @@ class Peer:
             tx, rx = stream.send(), stream.recv()
             identity = protocol + node + ep.id().to_bytes()
             await tx.write_all(self._proof(secret, b"join", identity, fast))
+            if os.environ.get("WITCHWARE_PAIR_UI") == "1":
+                print("@room-reply", flush=True)
             self._greeting(await self._verify(rx, secret, b"host", identity, fast))
             return conn, tx, rx
         except BaseException:

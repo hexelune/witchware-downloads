@@ -144,7 +144,7 @@ internal sealed partial class OrbitalsPC {
     }
 
     Label sheetStep,sheetTime,sheetMain,sheetNote;
-    bool roomDetails,roomWarning;
+    bool roomDetails,roomWarning,pairReceiptSent;
     System.Windows.Forms.Timer roomTimer;
     System.Diagnostics.Stopwatch roomAge=new System.Diagnostics.Stopwatch();
     string roomPhase="";
@@ -153,7 +153,7 @@ internal sealed partial class OrbitalsPC {
         busy.Controls.Add(roomSheet);
         roomSheet.Paint+=delegate(object sender,PaintEventArgs e) {
             Tile(e.Graphics,PanelColor,0,0,AreaW,142,7);
-            int step=roomPhase=="start"?3:roomPhase=="search" || roomPhase=="invite"?1:2;
+            int step=roomPhase=="start"?3:roomPhase=="search" || roomPhase=="reply" || roomPhase=="invite"?1:2;
             for(int i=1;i<=3;i++)Fill(e.Graphics,i<=step?Ice:Edge,19+(i-1)*142,24,134,4);
         };
         sheetStep=TextAt(roomSheet,"",16,42,255,28,15,Lilac,true);
@@ -215,7 +215,7 @@ internal sealed partial class OrbitalsPC {
     void EndRoomSheet(){
         roomTimer.Stop();roomAge.Reset();
         RevokeInvite();
-        roomDetails=roomWarning=false;
+        roomDetails=roomWarning=pairReceiptSent=false;
         roomLog.Width=248;
         roomSheet.Visible=roomLog.Visible=false;
         roomPhase="";
@@ -260,6 +260,17 @@ internal sealed partial class OrbitalsPC {
             sheetNote.SetBounds(0,216,AreaW,60);
             sheetNote.Text=roomDiscord.Visible?"Можно пригласить через настольный Discord.\nОткройте WitchWare на обоих ПК.":"Оставьте окно открытым. Ответный код не нужен.";
             roomAge.Restart();TickRoom();roomTimer.Start();roomCopy.Select();
+        } else if(phase=="reply"){
+            title.Text="Вход в комнату";
+            hint.Text="Запрос отправлен. Дождитесь ответа ведущего.\nПовторно вводить код не нужно.";
+            sheetMain.Text="Ждём ответ ведущего";
+            sheetNote.Text="Если ответа не будет, создайте новую комнату и поменяйтесь ролями.";
+        } else if(phase=="peer"){
+            title.Text="Напарник найден";
+            hint.Text="Ответ отправлен. Жду, когда напарник будет готов к сверке.";
+            sheetStep.Text="2 из 3   ·   Проверка";
+            sheetMain.Text="Ждём напарника";
+            sheetNote.Text="Ожидание до 40 секунд. Подтверждайте совпадение только после того, как оба увидите и сравните цифры.";
         } else if(phase=="versions"){
             title.Text="Напарник найден";
             hint.Text="Сверяем версии игры и моды. Это может занять до 30 секунд. Повторно отправлять приглашение не нужно.";
@@ -300,26 +311,68 @@ internal sealed partial class OrbitalsPC {
             sheetNote.Text="Когда напарник подключится, у вас обоих появятся шесть цифр для сверки.";
         }
     }
+    // Only the guest can acknowledge presentation. Never send !approve here.
+    void AcknowledgePairScreen() {
+        if(preview || !working || !RelayRoom || action!="web-join" || roomCancelled ||
+           preparingForPlay || confirming || pairingFailed || pairReceiptSent ||
+           roomPhase!="digits" || !RegexDigits(pair.Text) ||
+           sheetMain.Text!=pair.Text.Insert(3,"  "))return;
+        if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+        if(roomDetails)ToggleRoomLog();
+        if(!roomSheet.Visible || !sheetMain.Visible)return;
+        roomSheet.Refresh();
+        pairReceiptSent=true;
+        Reply("!shown");
+    }
     static bool RegexDigits(string value){return Regex.IsMatch(value,@"\A[0-9]{6}\z");}
     bool discordLive;
+    string lastInviteResult;
+    string InviteReadiness() {
+        if(presence==null || !presence.JoinSubscribed)
+            return "Приём приглашений пока недоступен. Можно войти по коду.";
+        if(!presence.JoinReady)return "Приём приглашений временно приостановлен.";
+        return "Приём приглашений включён.";
+    }
+    void RefreshDiscordJoin(){
+        if(!discordLive || presence==null)return;
+        string label=!presence.JoinSubscribed?"Discord · только статус":
+            presence.JoinReady?"Discord · вход готов":"Discord подключён";
+        if(discord.Text!=label)discord.Text=label;
+        if(roomSettings.Text!=label)roomSettings.Text=label;
+    }
     void DiscordState(string value) {
         bool ready=value=="invite_ready";
         discordLive=value=="active" || ready || value=="invite_error";
         discord.Text=discordLive?"Discord подключён":value=="rejected"?"Discord отклонил статус":"Ожидание Discord";
         roomSettings.Text=discord.Text;
         roomSettings.AccessibleDescription=discord.AccessibleDescription;
+        RefreshDiscordJoin();
         if(!inviteOptIn || !CanShare)return;
-        if(ready)sheetNote.Text="Discord принял данные. Откройте личный чат → «+» → приглашение в игру. Нет пункта? Отправьте код.";
+        if(ready)sheetNote.Text="В личном чате Discord нажмите «+» и пригласите в игру. Если приглашение не дошло, отправьте код лично.";
         else if(value=="invite_error" || !discordLive){
             RevokeInvite();
             sheetNote.Text="Discord не подтвердил приглашение. Скопируйте код и отправьте его напарнику в личный чат.";
         }
     }
     void DiscordInvitation(string code) {
-        if(!IsRoomCode(code) || working || !Enabled || deskKey!=null ||
-           !(home.Visible || library.Visible) || (codePane.Visible && roomCode.Text.Length>0))return;
+        if(!IsRoomCode(code))return;
+        if(working || !Enabled || deskKey!=null || !(home.Visible || library.Visible)){
+            lastInviteResult="Лаунчер был занят. Примите приглашение ещё раз.";
+            return;
+        }
         if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
         Activate();
+        if(codePane.Visible && roomCode.Text.Length>0) {
+            bool same=String.Equals(roomCode.Text.Trim(),code,StringComparison.Ordinal);
+            codeFeedback.ForeColor=same?H(0x95ead2):Gold;
+            codeFeedback.Text=same?"Приглашение уже открыто. Нажмите «Подключиться».":
+                viaDiscord?"Открыто другое приглашение. Отклоните его и повторите вход из Discord.":
+                "В поле другой код. Очистите его и повторите вход из Discord.";
+            lastInviteResult=codeFeedback.Text;
+            if(viaDiscord)leaveEntry.Select();
+            return;
+        }
+        lastInviteResult="Приглашение получено.";
         if(!preview && (pendingSource!=null || !CanService() || !Installed())) {
             MessageBox.Show(this,"Завершите установку Orbitals и попросите новое приглашение.","Вход из Discord");
             return;
@@ -358,6 +411,7 @@ internal sealed partial class OrbitalsPC {
             bool open=DiscordLaunch.Enabled(DiscordApplicationId,LauncherFile);
             string msg=open?"Отключить открытие WitchWare из Discord? Уже открытый лаунчер продолжит принимать приглашения.":
                 "Разрешить Discord открывать WitchWare при принятии приглашения? Для этого лаунчер зарегистрирует в Windows команду запуска для вашей учётной записи.\n\nВойти в комнату можно только после вашего подтверждения. Без регистрации заранее откройте лаунчер.";
+            msg=InviteReadiness()+"\n"+(lastInviteResult??"С момента запуска приглашений не было.")+"\n\n"+msg;
             if(MessageBox.Show(this,msg,"Приглашения Discord",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
             DiscordLaunch.Set(DiscordApplicationId,LauncherFile,!open);
             MessageBox.Show(this,open?"Открытие из Discord отключено.":"Открытие из Discord включено.","Приглашения Discord");

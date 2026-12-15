@@ -477,10 +477,20 @@ void win_gamepads_poll(WinGamepad pads[WIN_GAMEPAD_SLOTS]){
   apply_triggers(pads);
 }
 
+/* Lift light game effects before the user's linear output limit. Keep the
+   two bands independent, silence exact and full scale within the device API.
+   Only called when the effect changes or the backend requests a refresh. */
+static u16 motor_level(u16 amplitude, unsigned percent){
+  if(!amplitude || !percent) return 0;
+  u32 boosted=(u32)(sqrtf((float)amplitude*65535.0f)+0.5f);
+  if(boosted>65535u) boosted=65535u;
+  return (u16)((boosted*percent+50u)/100u);
+}
+
 int win_gamepads_rumble(int player, u16 low, u16 high, u32 duration_ms){
   if((unsigned)player>=WIN_GAMEPAD_SLOTS) return 0;
-  low=(u16)((low*motor_percent+50u)/100u);
-  high=(u16)((high*motor_percent+50u)/100u);
+  low=motor_level(low,motor_percent);
+  high=motor_level(high,motor_percent);
   if(!(low|high)) duration_ms=0;
   if(sdl_active){
     SDL_Gamepad* pad=sdl_slots[player].handle;

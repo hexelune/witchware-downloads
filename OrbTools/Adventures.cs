@@ -6,10 +6,12 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32.SafeHandles;
 
 internal sealed partial class OrbitalsPC {
     // Nothing polls the game here. Only the existing process and chapter events
@@ -23,6 +25,8 @@ internal sealed partial class OrbitalsPC {
     long chapterSince;
     AdventureBook openBook;
     bool bookLoaded,bookReadOnly,bookUnsaved;
+    string loadedBookPath;
+    byte[] loadedBookBytes;
 
     internal sealed partial class Release {
         internal static bool IsHistoryTag(string tag){return Order(tag)!=null;}
@@ -100,22 +104,82 @@ internal sealed partial class OrbitalsPC {
         }
     }
 
+    // Keep an exact snapshot of the displayed history, including old-format rows.
+    // Never delete a replacement, a link, or another installation's book.
+    static class HistoryFile {
+        [StructLayout(LayoutKind.Sequential)] struct FileDetails {
+            public uint Attributes,CtimeLo,CtimeHi,AtimeLo,AtimeHi,MtimeLo,MtimeHi,Volume,SizeHi,SizeLo,Links,IndexHi,IndexLo;
+        }
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+        static extern SafeFileHandle CreateFileW(string path,uint access,uint share,IntPtr security,
+                                                 uint disposition,uint flags,IntPtr template);
+        [DllImport("kernel32.dll",SetLastError=true)]
+        static extern bool GetFileInformationByHandle(SafeFileHandle file,out FileDetails info);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+        static extern uint GetFinalPathNameByHandleW(SafeFileHandle file,StringBuilder path,uint size,uint flags);
+        [DllImport("kernel32.dll",SetLastError=true)]
+        static extern bool SetFileInformationByHandle(SafeFileHandle file,int kind,ref byte value,uint size);
+
+        internal static bool Failure(Exception ex) {
+            return ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException ||
+                ex is NotSupportedException || ex is System.Security.SecurityException;
+        }
+        internal static byte[] Read(byte[] removeIfMatching=null) {
+            string path=BookFile;
+            CheckRecoveryPath(path);
+            const uint read=0x80000000,delete=0x10000,openReparse=0x00200000;
+            using(var h=CreateFileW(path,removeIfMatching==null?read:read|delete,(uint)FileShare.Read,
+                                    IntPtr.Zero,3,openReparse,IntPtr.Zero)) {
+                FileDetails info;
+                var name=new StringBuilder(32768);
+                if(h.IsInvalid || !GetFileInformationByHandle(h,out info) || info.Links!=1 ||
+                   ((FileAttributes)info.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint|FileAttributes.Device))!=0 ||
+                   GetFinalPathNameByHandleW(h,name,(uint)name.Capacity,0)==0 ||
+                   !String.Equals(name.ToString(),@"\\?\"+Path.GetFullPath(path),StringComparison.OrdinalIgnoreCase))
+                    throw new IOException();
+                using(var file=new FileStream(h,FileAccess.Read)) {
+                    if(file.Length>32768)throw new IOException();
+                    byte[] data=new byte[(int)file.Length];
+                    for(int i=0,n;i<data.Length;i+=n) {
+                        n=file.Read(data,i,data.Length-i);
+                        if(n<=0)throw new IOException();
+                    }
+                    if(removeIfMatching!=null) {
+                        CheckRecoveryPath(path);
+                        if(!data.SequenceEqual(removeIfMatching))throw new IOException();
+                        byte remove=1;
+                        if(!SetFileInformationByHandle(h,4,ref remove,1))throw new IOException();
+                    }
+                    return data;
+                }
+            }
+        }
+    }
+
     void ReadAdventures() {
         if(bookLoaded)return;
         bookLoaded=true;
+        loadedBookPath=BookFile;
+        loadedBookBytes=null;
         try {
             CheckRecoveryPath(BookFile);
             var file=new FileInfo(BookFile);
             if(!file.Exists)return;
-            if(file.Length>32768){bookReadOnly=true;return;}
-            var lines=File.ReadAllLines(BookFile,Encoding.UTF8);
+            loadedBookBytes=HistoryFile.Read();
+            string[] lines;
+            using(var reader=new StreamReader(new MemoryStream(loadedBookBytes),new UTF8Encoding(false,true))) {
+                var parsed=new List<string>();
+                string line;
+                while((line=reader.ReadLine())!=null)parsed.Add(line);
+                lines=parsed.ToArray();
+            }
             if(lines.Length==0 || lines[0]!=BookHeader || lines.Length>AdventureLimit+1){bookReadOnly=true;return;}
             foreach(var line in lines.Skip(1)){
                 var entry=Adventure.Read(line);
                 if(entry==null){bookReadOnly=true;continue;}
                 adventures.Add(entry);
             }
-        } catch(IOException){bookReadOnly=true;} catch(UnauthorizedAccessException){bookReadOnly=true;}
+        } catch(Exception ex){if(!HistoryFile.Failure(ex))throw;bookReadOnly=true;}
     }
 
     void SaveAdventures() {
@@ -123,18 +187,38 @@ internal sealed partial class OrbitalsPC {
         string tmp=BookFile+"."+Guid.NewGuid().ToString("N")+".part";
         try {
             CheckRecoveryPath(BookFile);
+            if(!At(loadedBookPath,BookFile))throw new IOException();
+            var data=Encoding.UTF8.GetBytes(BookHeader+Environment.NewLine+
+                String.Concat(adventures.Select(entry=>entry.Pack()+Environment.NewLine)));
             using(var file=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            using(var writer=new StreamWriter(file,new UTF8Encoding(false))){
-                writer.WriteLine(BookHeader);
-                foreach(var entry in adventures)writer.WriteLine(entry.Pack());
-            }
+                file.Write(data,0,data.Length);
             if(File.Exists(BookFile))File.Replace(tmp,BookFile,null);
             else File.Move(tmp,BookFile);
+            loadedBookBytes=data;
             bookUnsaved=false;
         } catch(IOException){bookUnsaved=true;} catch(UnauthorizedAccessException){bookUnsaved=true;}
         finally {
             try{File.Delete(tmp);}catch(IOException){}catch(UnauthorizedAccessException){}
         }
+    }
+
+    bool CanClearHistory {
+        get {return !preview && !working && proc==null && trackedGame==null && currentAdventure==null &&
+            !adventureClock.IsRunning && bookLoaded && !bookReadOnly && !bookUnsaved &&
+            adventures.Count>0 && loadedBookBytes!=null;}
+    }
+    bool ClearHistory() {
+        if(!CanClearHistory)return false;
+        try {
+            string folder=LocalPath(Root,true);
+            if(!At(loadedBookPath,BookFile) || !At(Path.GetDirectoryName(BookFile),folder) || !HasInstall(folder))return false;
+            HistoryFile.Read(loadedBookBytes);
+        } catch(Exception ex){if(!HistoryFile.Failure(ex))throw;return false;}
+        analyzing=null; // A late frame report must not bring a cleared entry back.
+        adventures.Clear();
+        loadedBookBytes=null;
+        if(hubHistory!=null)hubHistory.Text="История приключений";
+        return true;
     }
 
     void AdventureStart(string mode) {
@@ -406,7 +490,10 @@ internal sealed partial class OrbitalsPC {
     sealed class AdventureBook : Form {
         readonly OrbitalsPC app;
         readonly ListBox rows;
-        readonly Label chapter,info,setup,metrics,comparison,note,privacy;
+        readonly Label chapter,info,setup,metrics,comparison,note,privacy,total,count,online;
+        readonly Panel detail,empty,question;
+        readonly Key done,clear,keep,remove;
+        bool asking;
         internal AdventureBook(OrbitalsPC owner) {
             app=owner;
             Text="Orbitals  ·  История приключений";
@@ -421,16 +508,15 @@ internal sealed partial class OrbitalsPC {
             var x=app.Btn(this,"",756,12,42,36,Ink,Close,"exit");
             x.Caption=true;x.TabStop=false;x.AccessibleName="Закрыть историю";
             var entries=app.adventures;
-            string total=AdventureTime(entries.Sum(e=>(long)e.Seconds));
-            Counter(28,"Время в игре",total,Gold);
-            Counter(284,"Сеансов",entries.Count.ToString(),Lilac);
-            Counter(540,"С напарником по сети",entries.Count(e=>e.Mode==2).ToString(),Blush);
+            total=Counter(28,"Время в игре",Gold);
+            count=Counter(284,"Сеансов",Lilac);
+            online=Counter(540,"С напарником по сети",Blush);
             rows=new ListBox {Bounds=new Rectangle(28,159,248,332),BackColor=Footer,ForeColor=Pale,
                 DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=55,BorderStyle=BorderStyle.None,
                 IntegralHeight=false,AccessibleName="Сеансы по дате",Font=new Font("Segoe UI",15,GraphicsUnit.Pixel)};
             rows.DrawItem+=DrawRow;
             Controls.Add(rows);
-            var detail=new Panel{Bounds=new Rectangle(288,159,494,332),BackColor=Footer};
+            detail=new Panel{Bounds=new Rectangle(288,159,494,332),BackColor=Footer};
             Controls.Add(detail);
             info=app.TextAt(detail,"",19,11,458,24,15,Muted);
             chapter=app.TextAt(detail,"",18,36,458,54,20,Pale,true);
@@ -441,23 +527,78 @@ internal sealed partial class OrbitalsPC {
             app.TextAt(detail,"В замер могут попасть меню, паузы и загрузки.",19,300,451,24,14,Muted);
             var bar=new Panel{Bounds=new Rectangle(1,509,808,64),BackColor=Footer};
             Controls.Add(bar);
-            privacy=app.TextAt(bar,"",27,10,610,44,14,Muted);
+            privacy=app.TextAt(bar,"",27,10,434,44,14,Muted);
             privacy.TextAlign=ContentAlignment.MiddleLeft;
-            CancelButton=app.Btn(bar,"Готово",648,11,132,42,Ice,Close);
+            clear=app.Btn(bar,"Очистить",474,11,162,42,H(0x482039),AskClear);
+            clear.AccessibleName="Очистить историю сеансов";
+            done=app.Btn(bar,"Готово",648,11,132,42,Ice,Close);
+
+            empty=new Panel{Bounds=new Rectangle(28,159,754,332),BackColor=Footer};
+            Controls.Add(empty);
+            app.TextAt(empty,"История пуста",18,108,718,40,23,Pale,true).TextAlign=ContentAlignment.MiddleCenter;
+            app.TextAt(empty,"После игры здесь появятся время сеанса,\nпоследняя глава и статистика FPS.",
+                18,154,718,55,16,Muted).TextAlign=ContentAlignment.MiddleCenter;
+            question=new Panel{Bounds=empty.Bounds,BackColor=Footer,Visible=false};
+            Controls.Add(question);
+            app.TextAt(question,"Очистить историю сеансов?",68,38,620,48,23,Pale,true);
+            app.TextAt(question,"Все записи в этой истории исчезнут. Счётчики сеансов и времени\nв игре обнулятся. Отменить очистку нельзя.",
+                69,99,625,64,17,Pale);
+            app.TextAt(question,"Сохранения, настройки и журналы игры останутся на месте.",
+                69,171,625,46,16,Gold,true);
+            keep=app.Btn(question,"Отмена",69,238,299,49,Ice,CancelClear);
+            remove=app.Btn(question,"Очистить историю",384,238,300,49,H(0x482039),ConfirmClear);
             foreach(var entry in entries)rows.Items.Add(entry.DateText+"  "+entry.ModeText);
             rows.SelectedIndexChanged+=delegate{ShowSelection();};
             if(entries.Count>0)rows.SelectedIndex=0;
-            else {
-                rows.Visible=false;
-                app.TextAt(this,"Здесь будут даты и время\nваших приключений.",32,197,245,80,16,Muted);
-                ShowSelection();
-            }
+            RefreshBook();
         }
-        void Counter(int x,string label,string value,Color color) {
+        Label Counter(int x,string label,Color color) {
             var panel=new Panel{Bounds=new Rectangle(x,65,242,80),BackColor=PanelColor};
             Controls.Add(panel);
             app.TextAt(panel,label,14,8,219,24,15,Muted);
-            app.TextAt(panel,value,13,31,220,43,24,color,true);
+            return app.TextAt(panel,"",13,31,220,43,24,color,true);
+        }
+        void RefreshBook() {
+            var entries=app.adventures;
+            total.Text=AdventureTime(entries.Sum(e=>(long)e.Seconds));
+            count.Text=entries.Count.ToString();
+            online.Text=entries.Count(e=>e.Mode==2).ToString();
+            asking=false;
+            question.Visible=false;
+            rows.Visible=detail.Visible=entries.Count>0;
+            empty.Visible=entries.Count==0;
+            clear.Visible=done.Visible=true;
+            clear.Enabled=app.CanClearHistory;
+            CancelButton=done;
+            AcceptButton=null;
+            ShowSelection();
+        }
+        void AskClear() {
+            if(asking || !app.CanClearHistory)return;
+            asking=true;
+            rows.Visible=detail.Visible=clear.Visible=done.Visible=false;
+            CancelButton=null;
+            question.Visible=true;
+            question.BringToFront();
+            AcceptButton=keep;
+            ActiveControl=keep;
+            keep.Select();
+        }
+        void CancelClear() {
+            RefreshBook();
+            done.Select();
+        }
+        void ConfirmClear() {
+            if(!asking)return;
+            bool ok=app.ClearHistory();
+            if(ok)rows.Items.Clear();
+            CancelClear();
+            privacy.Text=ok?"История очищена. Сохранения на месте.":
+                "Очистка не выполнена. Закройте игру и проверьте доступ к истории.";
+        }
+        protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
+            if(asking && keyData==Keys.Escape){CancelClear();return true;}
+            return base.ProcessCmdKey(ref msg,keyData);
         }
         void DrawRow(object sender,DrawItemEventArgs e) {
             if(e.Index<0 || e.Index>=app.adventures.Count)return;
@@ -474,9 +615,9 @@ internal sealed partial class OrbitalsPC {
         internal void ShowSelection() {
             setup.Text=metrics.Text=comparison.Text="";
             privacy.Text=app.bookReadOnly || app.bookUnsaved?
-                "Не удалось обновить историю на диске. Прогресс игры сохранён отдельно.":
-                "Только на этом ПК  ·  до "+AdventureLimit+" сеансов  ·  без имён, адресов и кодов";
-            if(rows.SelectedIndex<0) {
+                "История недоступна для записи. Сохранения игры хранятся отдельно.":
+                "Только на этом ПК  ·  до "+AdventureLimit+" сеансов\nБез имён, адресов и кодов";
+            if(rows.SelectedIndex<0 || rows.SelectedIndex>=app.adventures.Count) {
                 info.Text="Orbitals";
                 chapter.Text="История появится после игры";
                 note.Text="После выхода из игры здесь появятся время сеанса, последняя известная глава и оценка плавности.";

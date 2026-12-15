@@ -424,7 +424,7 @@ internal sealed partial class OrbitalsPC {
     int levelClickAt;
     Tab videoTab,inputTab,padTab;
     Panel padPage;
-    TrackBar leftZone,rightZone,rumblePercent;
+    PadSlider leftZone,rightZone,rumblePercent;
     CheckBox padVibration,padXbox;
     Key padTest;
     Label padHint;
@@ -432,7 +432,7 @@ internal sealed partial class OrbitalsPC {
     ComboBox resolution,windowMode,vsync,frameMeter,keyPlayer,lang,optButtons,optPreset;
     CheckBox checkFlashes;
     bool probeNext;
-    TrackBar volume;
+    PadSlider volume;
     Label volumeValue,profileHint,lightResolution,levelProfile;
     GameOptions.Values editing;
     static readonly string[] ProfileKeys={"smooth","light"};
@@ -671,13 +671,12 @@ internal sealed partial class OrbitalsPC {
         systemPage.Controls.Add(atmosphereCheck);
         TextAt(systemPage,"Освещение по времени суток, сезонные украшения, звёзды, волшебный курсор и мурчание кота. Во время игры эффекты отключаются автоматически.",0,104,AreaW,89,15,Muted);
         Btn(controlPage,"Проверить геймпад   ·   F8",0,121,AreaW,47,PanelColor,ShowAtelierPadTest,"offline");
-        TextAt(soundPage,"Громкость игры",0,10,164,29,15,Muted,true);
-        volume=new TrackBar {Minimum=0,Maximum=100,SmallChange=1,LargeChange=5,TickStyle=TickStyle.None,
-            Bounds=new Rectangle(166,12,228,33),AutoSize=false,AccessibleName="Громкость"};
+        TextAt(soundPage,"Громкость игры",0,10,164,30,15,Muted,true).TextAlign=ContentAlignment.MiddleLeft;
+        volume=new PadSlider(100,1,5) {Bounds=new Rectangle(166,9,228,33),AccessibleName="Громкость"};
         soundPage.Controls.Add(volume);
         volumeValue=TextAt(soundPage,"",396,10,60,30,15,Pale,true);
         TextAt(soundPage,"Громкость применяется к Orbitals. Звуки ателье можно выключить на вкладке «Система».",0,64,AreaW,70,15,Muted);
-        volumeValue.TextAlign=ContentAlignment.TopRight;
+        volumeValue.TextAlign=ContentAlignment.MiddleRight;
         volume.ValueChanged+=delegate{volumeValue.Text=volume.Value+" %";};
         TextAt(controlPage,"Для игры по сети оставьте клавиатуру у игрока 1. В режиме «Авто» значки зависят от подключённого геймпада.",0,210,AreaW,65,14,Muted);
         videoTab.CheckedChanged+=delegate{videoPage.Visible=videoTab.Checked;};
@@ -688,31 +687,121 @@ internal sealed partial class OrbitalsPC {
         Btn(options,"Отмена",0,346,180,47,PanelColor,Home);
         Btn(options,"Сохранить",192,346,264,47,Ice,SaveOptions);
     }
-    // Keep the native slider's keyboard, accessibility and pointer handling.
-    sealed class PadSlider : TrackBar {
-        internal PadSlider(){
-            SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
+    // Native TrackBar invalidates its own thumb rectangle. With a custom thumb
+    // this leaves trails and gives the pointer a different range from the paint.
+    sealed class PadSlider : Control {
+        internal readonly int Maximum,SmallChange,LargeChange;
+        internal int Minimum {get{return 0;}}
+        int current,grabOffset,wheel;
+        bool dragging;
+        internal event EventHandler ValueChanged;
+        internal PadSlider(int maximum,int step,int pageStep) {
+            Maximum=maximum; SmallChange=step; LargeChange=pageStep;
+            SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.Opaque|
+                     ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw|ControlStyles.Selectable,true);
+            TabStop=true;BackColor=Ink;Cursor=Cursors.Hand;
+            AccessibleRole=AccessibleRole.Slider;
+        }
+        internal int Value {
+            get{return current;}
+            set{
+                int next=Math.Max(Minimum,Math.Min(Maximum,value));
+                if(current==next)return;
+                current=next;
+                Invalidate();
+                if(ValueChanged!=null)ValueChanged(this,EventArgs.Empty);
+                if(IsHandleCreated)AccessibilityNotifyClients(AccessibleEvents.ValueChange,-1);
+            }
+        }
+        sealed class SliderInfo : ControlAccessibleObject {
+            readonly PadSlider owner;
+            internal SliderInfo(PadSlider slider):base(slider){owner=slider;}
+            public override string Value {
+                get{return owner.Value+" %";}
+                set{int n;if(owner.Enabled && value!=null && int.TryParse(value.TrimEnd(' ','%'),out n))owner.Value=n;}
+            }
+        }
+        protected override AccessibleObject CreateAccessibilityInstance(){return new SliderInfo(this);}
+        // Both directions use client pixels. The window can be scaled by
+        // Windows, so do not apply the monitor's DPI a second time.
+        int Px(int units){return Math.Max(1,(units*ClientSize.Height+17)/34);}
+        int Inset {get{return Math.Min(Px(11),ClientSize.Width/2);}}
+        int Travel {get{return Math.Max(1,ClientSize.Width-2*Inset);}}
+        int Thumb {get{return Inset+(Travel*Value+Maximum/2)/Maximum;}}
+        void SetFromMouse(int x) {
+            int position=Math.Max(0,Math.Min(Travel,x-grabOffset-Inset));
+            Value=(position*Maximum+Travel/2)/Travel;
         }
         protected override void OnPaint(PaintEventArgs e) {
             var g=e.Graphics;
             g.Clear(BackColor);
-            int y=Height/2,x=11+(Width-22)*Value/Maximum;
-            Tile(g,Edge,5,y-3,Width-10,6,2);
-            if(Value>0)Tile(g,Enabled?Lilac:InactiveLine,5,y-3,x-5,6,2);
-            Tile(g,Enabled?(Focused?Gold:Ice):InactiveInk,x-6,y-9,12,18,3);
-            if(Focused && ShowFocusCues)ControlPaint.DrawFocusRectangle(g,new Rectangle(1,1,Width-2,Height-2),Pale,Ink);
+            int y=ClientSize.Height/2,x=Thumb,half=Px(6),tall=Px(9),edge=Inset-half,h=Px(3);
+            if(edge>=0 && ClientSize.Width>2*Inset) {
+                Tile(g,Edge,edge,y-h,ClientSize.Width-2*edge,2*h,Px(2));
+                if(Value>0)Tile(g,Enabled?Lilac:InactiveLine,edge,y-h,x-edge,2*h,Px(2));
+                Tile(g,Enabled?(Focused?Gold:Ice):InactiveInk,x-half,y-tall,2*half,2*tall,h);
+                if(Focused && ShowFocusCues)ControlPaint.DrawFocusRectangle(g,new Rectangle(1,1,Width-2,Height-2),Pale,Ink);
+            }
+            base.OnPaint(e);
         }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            if(e.Button!=MouseButtons.Left || !Enabled || !Visible)return;
+            Focus();
+            grabOffset=Math.Abs(e.X-Thumb)<=Px(6)?e.X-Thumb:0;
+            Capture=true;dragging=Capture;
+            if(dragging)SetFromMouse(e.X);
+        }
+        protected override void OnMouseMove(MouseEventArgs e) {
+            if(dragging && Capture)SetFromMouse(e.X);
+            base.OnMouseMove(e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e) {
+            if(e.Button==MouseButtons.Left && dragging){SetFromMouse(e.X);StopDrag();}
+            base.OnMouseUp(e);
+        }
+        void StopDrag(){dragging=false;wheel=0;if(Capture)Capture=false;}
+        protected override void OnMouseCaptureChanged(EventArgs e){if(!Capture)dragging=false;base.OnMouseCaptureChanged(e);}
+        protected override void OnVisibleChanged(EventArgs e){if(!Visible)StopDrag();base.OnVisibleChanged(e);}
+        protected override void OnEnabledChanged(EventArgs e){if(!Enabled)StopDrag();base.OnEnabledChanged(e);Invalidate();}
         protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
-        protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
+        protected override void OnLostFocus(EventArgs e){StopDrag();base.OnLostFocus(e);Invalidate();}
+        protected override bool IsInputKey(Keys key) {
+            return key==Keys.Left || key==Keys.Right || key==Keys.Up || key==Keys.Down ||
+                   key==Keys.Home || key==Keys.End || key==Keys.PageUp || key==Keys.PageDown || base.IsInputKey(key);
+        }
+        protected override void OnKeyDown(KeyEventArgs e) {
+            base.OnKeyDown(e);
+            if(e.Handled || !Enabled || !Visible)return;
+            switch(e.KeyData){
+                case Keys.Left:case Keys.Down:Value-=SmallChange;break;
+                case Keys.Right:case Keys.Up:Value+=SmallChange;break;
+                case Keys.PageDown:Value-=LargeChange;break;
+                case Keys.PageUp:Value+=LargeChange;break;
+                case Keys.Home:Value=Minimum;break;
+                case Keys.End:Value=Maximum;break;
+                default:return;
+            }
+            e.Handled=e.SuppressKeyPress=true;
+        }
+        protected override void OnMouseWheel(MouseEventArgs e) {
+            if(Enabled && Focused) {
+                int unit=SystemInformation.MouseWheelScrollDelta;
+                wheel+=e.Delta;
+                Value+=SmallChange*(wheel/unit);
+                wheel%=unit;
+                var handled=e as HandledMouseEventArgs;
+                if(handled!=null)handled.Handled=true;
+            }
+            base.OnMouseWheel(e);
+        }
     }
-    TrackBar PadPercent(string caption,int y,int maximum,int step) {
-        var slider=new PadSlider {Minimum=0,Maximum=maximum,SmallChange=step,LargeChange=step,
-            TickStyle=TickStyle.None,AutoSize=false,Bounds=new Rectangle(152,y,236,34),
-            BackColor=Ink,AccessibleName=caption,Cursor=Cursors.Hand};
+    PadSlider PadPercent(string caption,int y,int maximum,int step) {
+        var slider=new PadSlider(maximum,step,step) {Bounds=new Rectangle(152,y,236,34),AccessibleName=caption};
         padPage.Controls.Add(slider);
         var percent=TextAt(padPage,"0 %",390,y,66,34,16,Pale,true);
         percent.TextAlign=ContentAlignment.MiddleRight;
-        slider.ValueChanged+=delegate{percent.Text=slider.Value+" %";slider.Invalidate();};
+        slider.ValueChanged+=delegate{percent.Text=slider.Value+" %";};
         return slider;
     }
     void BuildPadOptions() {
@@ -764,14 +853,25 @@ internal sealed partial class OrbitalsPC {
     }
     void TestPadOptions() {
         if(!padPage.Visible || !padTest.Enabled || working || trackedGame!=null || preview || Form.ActiveForm!=this)return;
-        int strength=rumblePercent.Value;
+        padHint.Text=PulseAtStrength(padXbox.Checked,padVibration.Checked,rumblePercent.Value);
+    }
+    string PulseForInspector() {
+        if(options.Visible)return PulseAtStrength(padXbox.Checked,padVibration.Checked,rumblePercent.Value);
         try {
-            if(padXbox.Checked)padHint.Text=xboxPulse.Run(strength);
-            else if(atelierInput==null || atelierInput.Current==null)padHint.Text="Подключите геймпад и нажмите на нём кнопку.";
-            else padHint.Text=atelierInput.TestStrength(strength)?"Импульс отправлен  ·  "+strength+" %":
-                "Нет отклика. Для Xbox попробуйте режим XInput.";
-        } catch(DllNotFoundException){padHint.Text="На этом ПК нет XInput 1.4.";}
-        catch(EntryPointNotFoundException){padHint.Text="Эта версия XInput не поддерживается.";}
+            var values=GameOptions.Load(Game);
+            return PulseAtStrength(values.XboxOnly,values.Vibration,values.RumblePercent);
+        } catch(Exception){return "Проверьте настройки геймпада.";}
+    }
+    string PulseAtStrength(bool xbox,bool enabled,int strength) {
+        if(working || trackedGame!=null || preview)return "Проверка недоступна.";
+        if(!enabled || TestMotorLevel(strength)==0)return "Вибрация выключена.";
+        try {
+            if(xbox)return xboxPulse.Run(strength);
+            if(atelierInput==null || atelierInput.Current==null)return "Подключите геймпад и нажмите кнопку.";
+            return atelierInput.TestStrength(strength)?"SDL принял команду  ·  "+strength+" %":
+                "Нет отклика. Для Xbox попробуйте XInput.";
+        } catch(DllNotFoundException){return "На этом ПК нет XInput 1.4.";}
+        catch(EntryPointNotFoundException){return "Версия XInput не поддерживается.";}
     }
     void OpenOptions() {
         if(working) return;

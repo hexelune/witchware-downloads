@@ -287,6 +287,12 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
         BuildScreen();
         LoadActivities();
         Library();
+        // Pages hide the previous panel before showing the next. Publishing on
+        // hide would leave Discord joins disabled until the next idle change.
+        foreach(Control page in new Control[]{library,home,options,service,levels,setup})
+            page.VisibleChanged+=delegate(object sender,EventArgs e) {
+                if(presence!=null && !working && ((Control)sender).Visible)PublishPresence();
+            };
         Shown += delegate {
             if (preview) return;
             RefreshLauncherPath();
@@ -378,12 +384,12 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
         presence=new DiscordRpc(DiscordApplicationId,
             value=>OnUi(delegate {DiscordState(value);}),
             code=>OnUi(delegate {DiscordInvitation(code);}));
-        options.VisibleChanged+=delegate { if(presence!=null && !working)PublishPresence(); };
         Status("idle");
         // Measure interaction with this launcher only. Never poll system-wide input.
         Application.AddMessageFilter(this);
         atelierTimer = new System.Windows.Forms.Timer { Interval = 1000 };
         atelierTimer.Tick += delegate {
+            if(!working && presence!=null && (library.Visible || home.Visible))RefreshDiscordJoin();
             if(countsChanged && working)PublishPresence();
             if (!working && deskKey==null && presenceMode=="idle" && atelierClock.ElapsedMilliseconds >= 60000)
                 UpdateAtelier(true);
@@ -726,8 +732,19 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
     }
     void Line(string line) {
         if (string.IsNullOrWhiteSpace(line)) return;
+        if(line=="@room-reply" || line=="@pair-wait" || line=="@pair-ui"){
+            if(!working || !RelayRoom || roomCancelled || pairingFailed || preparingForPlay)return;
+            if(line=="@pair-ui")AcknowledgePairScreen();
+            else if(line=="@room-reply" && action=="web-join" && roomPhase=="search")RoomStep("reply");
+            else if(line=="@pair-wait" && action=="web-host" &&
+                    (roomPhase=="invite" || roomPhase=="versions" || roomPhase=="search")){
+                shareCode="";
+                RoomStep("peer");
+            }
+            return;
+        }
         if(working && RelayRoom && !roomCancelled && line.StartsWith("Напарник подключён ",StringComparison.Ordinal)
-           && (roomPhase=="invite" || roomPhase=="search")) {
+           && (roomPhase=="invite" || roomPhase=="search" || roomPhase=="reply")) {
             shareCode="";
             RoomStep("versions");
         }
@@ -893,6 +910,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             return;
         }
         if (line.StartsWith("@pair ")) {
+            if(RelayRoom && (!working || roomCancelled || pairingFailed || !RegexDigits(line.Substring(6))))return;
             RevokeInvite();
             if(action=="web-host")Status("host_wait");
             copy.Visible = false;
@@ -910,6 +928,8 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             return;
         }
         if (line == "@confirm" || line == "@choose") {
+            if(line=="@confirm" && RelayRoom && (!working || roomCancelled || pairingFailed ||
+               roomPhase!="digits" || action!="web-host" || !RegexDigits(pair.Text)))return;
             confirming = line == "@confirm";
             if(confirming && RelayRoom && roomPhase=="digits" && action=="web-host"){
                 RoomStep("digits");return;
@@ -974,6 +994,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             p.StartInfo.EnvironmentVariables["WITCHWARE_OFFLINE"] = "1";
             p.StartInfo.EnvironmentVariables["WITCHWARE_FX_DIR"] = LauncherDirectory;
             p.StartInfo.EnvironmentVariables["WITCHWARE_ROOM"] = RelayRoom?"1":"0";
+            p.StartInfo.EnvironmentVariables["WITCHWARE_PAIR_UI"] = RelayRoom?"1":"0";
             p.StartInfo.EnvironmentVariables["WITCHWARE_VLAN"] = VirtualRoom?"1":"0";
             if(VirtualRoom)p.StartInfo.EnvironmentVariables["WITCHWARE_LAUNCHER"]=LauncherFile;
             else p.StartInfo.EnvironmentVariables.Remove("WITCHWARE_LAUNCHER");

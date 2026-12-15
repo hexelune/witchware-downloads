@@ -164,6 +164,7 @@ static struct {
   u32 device_id;
   VibrationValue side[2];
   u32 motors;
+  unsigned dropped_missing;
 } g_rumble[2];
 static struct {
   u32 device_id, sent, retry, reported;
@@ -184,9 +185,17 @@ static float vibration_amplitude(float value){
 
 /* Called with the rumble lock held. Publish once per player after a whole batch. */
 static u32 vibration_set(int player, u32 side, VibrationValue value){
-  if(player<0 || !g_rumble[player].device_id || !(g_rumble_permitted || g_rumble_session)) return 0;
+  if(player<0 || !(g_rumble_permitted || g_rumble_session)) return 0;
   value.low_amp=vibration_amplitude(value.low_amp);
   value.high_amp=vibration_amplitude(value.high_amp);
+  if(!g_rumble[player].device_id){
+    if(value.low_amp>0 || value.high_amp>0){
+      if(!g_rumble[player].dropped_missing)
+        LOG("hid: player %d rumble skipped, no local controller in slot\n",player+1);
+      if(g_rumble[player].dropped_missing<0xffffffffu) g_rumble[player].dropped_missing++;
+    }
+    return 0;
+  }
   if(!isfinite(value.low_hz)) value.low_hz=vibration_off.low_hz;
   if(!isfinite(value.high_hz)) value.high_hz=vibration_off.high_hz;
   g_rumble[player].side[side]=value;
@@ -210,6 +219,7 @@ void hid_rumble_update(int player, u32 device_id, int enabled){
   if(host->device_id!=device_id){
     pm_lock(&g_rumble_lock);
     g_rumble[player].device_id=device_id;
+    g_rumble[player].dropped_missing=0;
     vibration_clear(player);
     pm_unlock(&g_rumble_lock);
     host->device_id=device_id;

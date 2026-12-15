@@ -575,12 +575,22 @@ class Console:
         if self.done.is_set():
             raise Cancelled()
 
-    def ask(self, prompt):
+    def ask(self, prompt, *, peer=None, timeout=None):
         print(prompt, flush=True)
+        deadline = time.monotonic() + timeout if timeout is not None else None
         while True:
             self.check()
+            if peer is not None and peer.closed:
+                raise ConnectionError("Связь прервалась до сверки цифр. Создайте новую комнату.")
+            wait = .25
+            if deadline is not None:
+                wait = min(wait, deadline - time.monotonic())
+                if wait <= 0:
+                    if prompt == "@pair-ui":
+                        raise TimeoutError("Не удалось показать цифры в лаунчере. Перезапустите WitchWare.")
+                    raise TimeoutError("Время сверки истекло. Создайте новую комнату.")
             try:
-                return self.inbox.get(timeout=.25)
+                return self.inbox.get(timeout=wait)
             except queue.Empty:
                 pass
 
@@ -798,15 +808,46 @@ class Tunnel:
     def value(self, purpose):
         return hmac.digest(self.key, VERSION + b"/" + purpose, "sha256")
 
+    def _send_ready(self, name):
+        self.rtc.send_control(self.value(bytes([self.role]) + name))
+
+    def _wait_ready(self, name, timeout, stage):
+        expected = self.value(bytes([3-self.role]) + name)
+        if not hmac.compare_digest(expected, self.message(timeout, stage)):
+            raise ValueError("Напарник перезапустил комнату или использует другую версию.")
+
     def barrier(self, name, timeout):
-        mine = bytes([self.role]) + name
-        other = bytes([3-self.role]) + name
-        self.rtc.send_control(self.value(mine))
+        self._send_ready(name)
         stage = ("подтверждение шести цифр" if name == b"identity" else
                  "создание виртуальной LAN" if name == b"virtual-adapter" else
                  "проверка игрового канала" if name == b"udp-passed" else "синхронизация запуска")
-        if not hmac.compare_digest(self.value(other), self.message(timeout, stage)):
-            raise ValueError("Напарник перезапустил комнату или использует другую версию.")
+        self._wait_ready(name, timeout, stage)
+
+    def _verify_digits(self):
+        # Keep the existing identity frames and their role-specific MACs. A
+        # successful QUIC write does not prove that the reply reached the guest.
+        # The guest has always sent its frame without waiting for the host.
+        ui = self.room and os.environ.get("WITCHWARE_PAIR_UI") == "1"
+        if self.room and self.host:
+            if ui:
+                print("@pair-wait", flush=True)
+            self._wait_ready(b"identity", 40, "готовность напарника к сверке")
+        number = int.from_bytes(self.value(b"compare")[:4], "big") % 1000000
+        print(f"@pair {number:06d}", flush=True)
+        if self.host:
+            reply = (self.console.ask("@confirm", peer=self.rtc, timeout=115) if ui
+                     else self.console.ask("@confirm"))
+            if reply != "!approve":
+                raise Cancelled()
+            if self.room:
+                self._send_ready(b"identity")
+                return
+        else:
+            # Local UI acknowledgement is NOT permission to start the game.
+            if ui and self.console.ask("@pair-ui", peer=self.rtc, timeout=15) != "!shown":
+                raise Cancelled()
+            print("Сверьте шесть цифр с ведущим. Он подтвердит подключение.", flush=True)
+        self.barrier(b"identity", 120)
 
     def pair(self):
         print("Открываю комнату…" if self.room else "Подготовка прямого соединения…",flush=True)
@@ -875,14 +916,7 @@ class Tunnel:
                     print("Сверяю версии игры и моды…",flush=True)
                 self.compatibility.exchange(self, remote.startswith(_INFO_NONCE), self.rtc.send_control,
                                             lambda _: self.message(30 if self.room else 10, "сверка версий игры"))
-        number = int.from_bytes(self.value(b"compare")[:4],"big") % 1000000
-        print(f"@pair {number:06d}",flush=True)
-        if self.host:
-            if self.console.ask("@confirm") != "!approve":
-                raise Cancelled()
-        else:
-            print("Сверьте шесть цифр с ведущим. Он подтвердит подключение.",flush=True)
-        self.barrier(b"identity",120)
+        self._verify_digits()
         if self.virtual:
             import virtual_lan
             subnet = int.from_bytes(self.value(b"virtual-lan-subnet-v1")[:2],"big") & 0x3fff
