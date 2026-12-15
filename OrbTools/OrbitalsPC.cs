@@ -57,7 +57,8 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
     static readonly string[] LevelFiles = { "AutoSave", "ProfileSave", "SharedGameSettings", "OrbInputUserSettings" };
     Label title, hint, footer, pair, request;
     Panel home, busy;
-    Button submit, cancel, back, copy;
+    Button submit, cancel, back, copy, roomFallback;
+    bool webRouteFailed, pairingFailed;
     Label discord;
     RadioButton roomNet, online, directNet, localNet;
     bool RelayRoom { get {return roomNet.Checked && (action=="web-host" || action=="web-join");} }
@@ -501,11 +502,11 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
     void HomeHint() {
         if(playHub!=null && playHub.Visible)return;
         hint.Text = roomNet.Checked ?
-            "Публичный ретранслятор n0 и напарник видят ваш IP.\nВозможен временный проброс порта через UPnP." :
+            "Одно приглашение, без ответа. Узел n0 и напарник видят IP.\nВозможен временный проброс порта через UPnP." :
             directNet.Checked ?
             "У ведущего нужен публичный IPv4 и порт 47017 TCP и UDP.\nЗа CGNAT режим недоступен. Выберите «Комнату»." :
             online.Checked ?
-            "STUN Google или Twilio. Коды содержат IP-адреса.\nНе появились шесть цифр? Выберите режим «Комната»." :
+            "Два кода с IP-адресами. STUN Google или Twilio.\nНе появились шесть цифр? Выберите режим «Комната»." :
             "В разных сетях? Соедините ПК через Radmin VPN или Tailscale.\nВведите IPv4 ведущего из VPN. Инструкция по F1.";
     }
     void Home() {
@@ -520,6 +521,28 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
         ShowHub();
         AcceptButton = null;
         Invalidate();
+    }
+    void ShowRoomFallback() {
+        roomFallback.Visible=false;
+        if(!webRouteFailed || working || roomCancelled || !online.Checked ||
+           (action!="web-host" && action!="web-join"))return;
+        title.Text="Нет соединения";
+        hint.Text="Прямой канал не открылся. На обоих ПК выберите «Комната». Старые коды уже не подходят.";
+        request.Visible=true;
+        request.SetBounds(0,177,AreaW,83);
+        request.Text=action=="web-host"
+            ? "Вы ведущий. В «Комнате» создайте новое приглашение WWQ1- и отправьте его напарнику. Ответного кода нет."
+            : "Вы напарник. В «Комнате» нажмите «Присоединиться» и вставьте новое приглашение WWQ1- от ведущего.";
+        roomFallback.Visible=true;
+        roomFallback.BringToFront();
+        roomFallback.Select();
+    }
+    void OpenRoomFallback() {
+        if(working || !webRouteFailed || !roomFallback.Visible)return;
+        webRouteFailed=roomFallback.Visible=false;
+        Home();
+        roomNet.Checked=true;
+        NetworkPage(); // Keep the IP / UPnP warning visible. No connection until the next click.
     }
     void BackFromWork() {
         if (working) return;
@@ -550,6 +573,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
         skippedShaders=0;
         shareCode = transfer = "";
         vpnCopySeen=roomCancelled=false;
+        pairingFailed=webRouteFailed=roomFallback.Visible=false;
         confirming = false;
         copy.Visible = false;
         request.Visible=pair.Visible = true;
@@ -681,6 +705,15 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
     }
     void Line(string line) {
         if (string.IsNullOrWhiteSpace(line)) return;
+        if(line=="@pair-failed"){
+            if(working && !roomCancelled && (action=="web-host" || action=="web-join"))pairingFailed=true;
+            return;
+        }
+        if(line=="@route-failed"){
+            if(working && !roomCancelled && online.Checked && (action=="web-host" || action=="web-join"))
+                webRouteFailed=true;
+            return;
+        }
         if(line.StartsWith("@vpncopy",StringComparison.Ordinal)) {
             if(!working || action!="host" || roomCancelled || pair.Text.Length!=0 || lobbyReady)return;
             string address=line.StartsWith("@vpncopy ",StringComparison.Ordinal)?line.Substring(9):"";
@@ -779,7 +812,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
         if (line.StartsWith("@copy ")) {
             shareCode = line.Substring(6);
             if(action=="web-host")Status("web_invite");
-            if(RelayRoom)hint.Text="Отправьте код только напарнику. На втором ПК выберите «Комната» → «Присоединиться». Дождитесь шести цифр для сверки.";
+            if(RelayRoom)hint.Text="Приглашение WWQ1- действует 3 минуты. Отправьте его только напарнику. На втором ПК выберите «Комната» → «Присоединиться».";
             else if(DirectRoom)hint.Text="Отправьте этот код комнаты только напарнику. В коде есть ваш IP-адрес. На втором ПК выберите «По IP» → «Присоединиться».";
             copy.Text = action == "web-host" ? "Копировать код" : "Копировать ответ";
             pair.Visible = false;
@@ -811,7 +844,9 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             shareCode = transfer = "";
             request.SetBounds(144,181,AreaW-144,57);
             pair.Text = line.Substring(6);
-            request.Text = "Сверьте шесть цифр с напарником. Код должен совпадать.";
+            request.Text = action=="web-join"
+                ? "Сверьте цифры голосом. Подключение подтверждает ведущий."
+                : "Сверьте шесть цифр с напарником. Код должен совпадать.";
             hint.Text="Передайте цифры напарнику по голосовой связи. Если код отличается, отмените подключение.";
             return;
         }
@@ -983,9 +1018,9 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
                 cancelled=true;
                 Line(what=="install"?"Установка приостановлена.":"Операция отменена.");
             } else if (result != 0) {
-                Line("Код завершения   " + result);
+                if(!pairingFailed)Line("Код завершения   " + result);
                 if (level) Line(@"Папка тестовых сеансов   Liftoff-Dev\build\level-test\runs");
-                else if (what != "install" && what != "fps") Line("Журнал игры   Liftoff-Dev\\games\\Orbitals\\Orbitals.log");
+                else if (!pairingFailed && !webRouteFailed && what != "install" && what != "fps") Line("Журнал игры   Liftoff-Dev\\games\\Orbitals\\Orbitals.log");
             } else {
                 ok = true;
                 if(what=="install")ForgetInstall();
@@ -1014,6 +1049,13 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
             if(ok && what=="repair")title.Text="Файлы проверены";
             back.Text = (level||what=="series") && HasLevelTests() ? "К уровням" : new[]{"backup","restore","check","repair"}.Contains(what) ? "К сервису" : Installed() ? "В меню" : "К установке";
             back.Visible = true;
+            if(!ok && !cancelled && pairingFailed) {
+                title.Text="Нет соединения";
+                hint.Text=RelayRoom
+                    ? "Закройте предыдущую комнату на обоих ПК. Создайте новое приглашение. Можно поменяться ролями."
+                    : "Проверьте выбранный режим на обоих ПК. Для новой попытки понадобится новый код.";
+            }
+            if(!ok && !cancelled && webRouteFailed)ShowRoomFallback();
             if (what=="fps") FinishPerformanceReport(ok);
             if (what=="repair" && ok) usingPreviousKit=false;
             if (revertedKit) {

@@ -444,7 +444,7 @@ internal sealed partial class OrbitalsPC {
         online=NetworkOption("Интернет",118,116,"web");
         directNet=NetworkOption("По IP",242,90,"direct");
         localNet=NetworkOption("LAN / VPN",340,116,"lan");
-        online.Checked=true;
+        roomNet.Checked=true;
         foreach(var mode in new[]{roomNet,online,directNet,localNet})
             mode.CheckedChanged+=delegate { if(mode.Checked)HomeHint(); };
         hint=TextAt(this,"",AreaX-2,159,AreaW+4,53,15,Muted);
@@ -498,6 +498,8 @@ internal sealed partial class OrbitalsPC {
         submit=Btn(busy,"",0,283,248,45,Ice,Send);
         cancel=Btn(busy,"Отмена",260,283,196,45,PanelColor,CancelOperation);
         back=Btn(busy,"В меню",260,283,196,45,Ice,BackFromWork);
+        roomFallback=Btn(busy,"Перейти в комнату",0,283,248,45,Gold,OpenRoomFallback,"room");
+        roomFallback.Visible=false;
         toolsBar=new Panel {Bounds=new Rectangle(1,BottomY,934,63),BackColor=Footer};
         Controls.Add(toolsBar);
         Tool("Отчёт FPS","fps",13,160,()=>Run("fps"));

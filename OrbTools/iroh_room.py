@@ -40,7 +40,7 @@ _CHUNK = 1000
 _HEADER = struct.Struct("!IHB")
 _LENGTH = struct.Struct("!H")
 _WAIT_FOR_GUEST = 180
-_WAIT_FOR_HOST = 30
+_WAIT_FOR_HOST = 40
 _CLOSED = "Соединение с напарником закрыто."
 
 
@@ -129,9 +129,30 @@ def _load():
             return mod
 
 
+def _relay_id(uri):
+    # Some URL serializers omit the absolute DNS dot or the trailing slash.
+    # No hostnames, ports or paths outside this fixed list are ever accepted.
+    for index, canonical in enumerate(_RELAYS):
+        stem = canonical[:-2]
+        if uri in (canonical, stem + ".", stem + "/", stem):
+            return index
+    raise ValueError("Неизвестный адрес ретранслятора.")
+
+
+async def _home_relay(ep):
+    # online() and addr() are independent snapshots during a network change.
+    for attempt in range(21):
+        current = ep.addr().relay_url()
+        if current:
+            return _RELAYS[_relay_id(current)]
+        if attempt != 20:
+            await asyncio.sleep(.1)
+    raise ConnectionError("Адрес ретранслятора пока не назначен.")
+
+
 def _encode(node, relay, secret, port=None):
     if port is None:
-        location = bytes([_RELAYS.index(relay)])
+        location = bytes([_relay_id(relay)])
     else:
         location = b"\xff" + _LENGTH.pack(port)
     body = node + secret + location
@@ -222,10 +243,17 @@ class Peer:
         self._seq = self.incoming_overflow = self.dropped = 0
         self._error = _CLOSED
 
-    def exchange(self, console):
+    def exchange(self, console, *, hello=None):
         if self._worker or self.closed:
             raise ConnectionError("Создайте новую комнату.")
         console.check()
+        # The proof is always exactly 32 bytes. Coalesce only our first
+        # framed, public protocol greeting. Older readers consume the same
+        # bytes in the same order, independent of QUIC packet boundaries.
+        self._hello = b""
+        if hello is not None:
+            self._validate(hello)
+            self._hello = _LENGTH.pack(len(hello)) + hello
         remote = None if self.host else _decode(console.ask("@iroh-invite").strip(), self._loopback)
         try:
             with _LOAD_LOCK:
@@ -276,7 +304,7 @@ class Peer:
             builder.bind_addr("[::1]:0")
         else:
             mode = api.RelayMode.default_mode()
-            if set(mode.relay_map().urls()) != set(_RELAYS):
+            if {_relay_id(url) for url in mode.relay_map().urls()} != set(range(len(_RELAYS))):
                 raise ValueError
             builder.relay_mode(mode)
         builder.alpns([_ALPN] if self.host else [])
@@ -319,21 +347,23 @@ class Peer:
         if self._loopback:
             addr = next(a for a in ep.bound_sockets() if a.startswith("127.0.0.1:"))
             port = int(addr.rsplit(":", 1)[1])
-        self._invite.put_nowait(_encode(node, ep.addr().relay_url(), secret, port))
+        self._error = "Узел ответил, но адрес комнаты ещё не готов. Создайте комнату заново."
+        relay = None if self._loopback else await _home_relay(ep)
+        self._invite.put_nowait(_encode(node, relay, secret, port))
         self._error = "Срок ожидания напарника истёк. Создайте новую комнату."
         while not self.closed:
             request = await ep.accept_next()
             if request is None:
                 break
             try:
-                return await asyncio.wait_for(self._accept(request, node, secret), 10)
+                return await asyncio.wait_for(self._accept(request, node, secret, self._hello), 10)
             except Exception:
                 # A mistyped or unauthenticated attempt must not consume the room.
                 continue
         raise ConnectionError
 
     @staticmethod
-    async def _accept(request, node, secret):
+    async def _accept(request, node, secret, greeting=b""):
         pending = await request.accept()
         conn = await pending.connect()
         try:
@@ -346,7 +376,7 @@ class Peer:
             proof = await rx.read_exact(32)
             if not hmac.compare_digest(proof, hmac.digest(secret, b"join" + identity, "sha256")):
                 raise ValueError
-            await tx.write_all(hmac.digest(secret, b"host" + identity, "sha256"))
+            await tx.write_all(hmac.digest(secret, b"host" + identity, "sha256") + greeting)
             return conn, tx, rx
         except BaseException:
             conn.close(1, b"")
@@ -363,7 +393,7 @@ class Peer:
             stream = await conn.open_bi()
             tx, rx = stream.send(), stream.recv()
             identity = _ALPN + node + ep.id().to_bytes()
-            await tx.write_all(hmac.digest(secret, b"join" + identity, "sha256"))
+            await tx.write_all(hmac.digest(secret, b"join" + identity, "sha256") + self._hello)
             proof = await rx.read_exact(32)
             if not hmac.compare_digest(proof, hmac.digest(secret, b"host" + identity, "sha256")):
                 raise ValueError

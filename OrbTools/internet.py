@@ -763,14 +763,19 @@ class Tunnel:
                 # Includes WouldBlock at the end of a burst and pre-game ICMP.
                 continue
 
-    def message(self, timeout):
+    def message(self, timeout, stage=None):
         end = time.monotonic() + timeout
+        notice = time.monotonic() + 6
         while time.monotonic() < end:
             self.console.check()
             try:
-                return self.rtc.recv_control(.4)
+                return self.rtc.recv_control(min(.4, max(.01,end-time.monotonic())))
             except TimeoutError:
-                pass
+                if self.room and stage and time.monotonic() >= notice:
+                    print("Жду напарника. Этап — " + stage + ".",flush=True)
+                    notice = time.monotonic() + 10
+        if stage:
+            raise TimeoutError(f"Нет ответа за {timeout} с. Этап — {stage}. Создайте новое приглашение.")
         raise TimeoutError("Не получен ответ от напарника.")
 
     def value(self, purpose):
@@ -780,13 +785,17 @@ class Tunnel:
         mine = bytes([self.role]) + name
         other = bytes([3-self.role]) + name
         self.rtc.send_control(self.value(mine))
-        if not hmac.compare_digest(self.value(other), self.message(timeout)):
+        stage = ("подтверждение шести цифр" if name == b"identity" else
+                 "проверка игрового канала" if name == b"udp-passed" else "синхронизация запуска")
+        if not hmac.compare_digest(self.value(other), self.message(timeout, stage)):
             raise ValueError("Напарник перезапустил комнату или использует другую версию.")
 
     def pair(self):
         print("Открываю комнату…" if self.room else "Подготовка прямого соединения…",flush=True)
+        prefix = _INFO_NONCE if self.compatibility else _METER
+        nonce = prefix + secrets.token_bytes(32-len(prefix))
         if self.room:
-            self.rtc.exchange(self.console)
+            self.rtc.exchange(self.console, hello=VERSION + nonce)
         elif self.direct:
             import direct_room
             direct_room.exchange(self.rtc, self.console, self.host, validate_sdp, test=self.loopback)
@@ -818,14 +827,17 @@ class Tunnel:
                     raise ConnectionError("Комната недоступна. Создайте новое приглашение или выберите «Интернет».") from None
                 if self.direct:
                     raise ConnectionError("Приглашение принято, но UDP не прошёл. Ведущему нужен доступный UDP 47017.") from None
+                print("@route-failed", flush=True)
                 raise ConnectionError("Обмен кодами завершён, но канал не открылся. Создайте новую комнату "
                                       "и сразу вставьте ответ. Если повторится, выберите «Комната» на обоих ПК.") from None
         # Keep the 32-byte nonce and meter prefix for beta.4. At least
         # 128 fresh random bits remain. Only two new peers exchange info.
-        prefix = _INFO_NONCE if self.compatibility else _METER
-        nonce = prefix + secrets.token_bytes(32-len(prefix))
-        self.rtc.send_control(VERSION + nonce)
-        other = self.message(15)
+        if not self.room:
+            self.rtc.send_control(VERSION + nonce)
+        else:
+            route = {"relay":"через ретранслятор", "direct":"напрямую"}.get(self.rtc.route(), "через iroh")
+            print("Напарник подключён " + route + ". Проверяю протокол комнаты…", flush=True)
+        other = self.message(30 if self.room else 15, "протокол комнаты")
         if len(other) != len(VERSION)+32 or not other.startswith(VERSION):
             if self.compatibility:
                 version = other[:-32]
@@ -835,8 +847,10 @@ class Tunnel:
         remote = other[-32:]
         self.key = hashlib.sha256(VERSION + (nonce + remote if self.host else remote + nonce)).digest()
         if self.compatibility:
+            if self.room and remote.startswith(_INFO_NONCE):
+                print("Сверяю версии игры и моды…",flush=True)
             self.compatibility.exchange(self, remote.startswith(_INFO_NONCE), self.rtc.send_control,
-                                        lambda _: self.message(10))
+                                        lambda _: self.message(30 if self.room else 10, "сверка версий игры"))
         number = int.from_bytes(self.value(b"compare")[:4],"big") % 1000000
         print(f"@pair {number:06d}",flush=True)
         if self.host:
@@ -876,10 +890,13 @@ class Tunnel:
         self.rtc.close()
         self.sock.close()
         self._flush_drops()
+        if not self.pump.ident and self.sent == self.received == 0:
+            return  # Early pairing errors have no game traffic to report.
+        queue_name = "iroh" if self.room else "WebRTC"
         print(f"Пакеты игры   отправлено {self.sent}   принято {self.received}   "
               f"локально отброшено {self.drop_out + self.drop_in} "
               f"(к напарнику {self.drop_out}, к игре {self.drop_in}). "
-              f"Переполнения входной очереди WebRTC   {self.rtc.incoming_overflow}", flush=True)
+              f"Переполнения входной очереди {queue_name}   {self.rtc.incoming_overflow}", flush=True)
 
 
 def play(launch, args, *, local_test=False):
@@ -899,7 +916,13 @@ def play(launch, args, *, local_test=False):
 
     original = launch.lobby_module
     try:
-        session.pair()
+        try:
+            session.pair()
+        except (OSError, ValueError, RuntimeError) as error:
+            print("@pair-failed", flush=True)
+            reason = str(error) if isinstance(error,(TimeoutError,ConnectionError,ValueError)) and not getattr(error, "errno", None) else ""
+            print(reason or "Не удалось подключиться. Проверьте сеть и создайте новую комнату.",flush=True)
+            return 1
         args.port = session.port
         launch.lobby_module = lambda: SimpleNamespace(connect=connection, Cancelled=Cancelled,
                                                      PairingUnavailable=ConnectionError)
