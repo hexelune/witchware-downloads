@@ -432,7 +432,7 @@ internal sealed partial class OrbitalsPC {
         }
         lastInviteResult="Приглашение получено.";
         if(!preview && (pendingSource!=null || !CanService() || !Installed())) {
-            MessageBox.Show(this,"Завершите установку Orbitals и попросите новое приглашение.","Вход из Discord");
+            AtelierPrompt.Ask(this,"Завершите установку Orbitals и попросите новое приглашение.","Вход из Discord");
             return;
         }
         // Only a live, verified desktop Join action may start the countdown.
@@ -440,10 +440,10 @@ internal sealed partial class OrbitalsPC {
         if(library.Visible && !preview) {
             try {
                 if(NeedsKit()){
-                    MessageBox.Show(this,"Откройте Orbitals в библиотеке, чтобы обновить компоненты. Затем примите приглашение ещё раз.","Вход из Discord");
+                    AtelierPrompt.Ask(this,"Откройте Orbitals в библиотеке, чтобы обновить компоненты. Затем примите приглашение ещё раз.","Вход из Discord");
                     return;
                 }
-            } catch(Exception){MessageBox.Show(this,"Откройте Orbitals в библиотеке и проверьте файлы игры.","Вход из Discord");return;}
+            } catch(Exception){AtelierPrompt.Ask(this,"Откройте Orbitals в библиотеке и проверьте файлы игры.","Вход из Discord");return;}
         }
         Home();
         if(PreviousRoom(code)){
@@ -505,9 +505,9 @@ internal sealed partial class OrbitalsPC {
             string msg=open?"Отключить открытие WitchWare из Discord? Уже открытый лаунчер продолжит принимать приглашения.":
                 "Разрешить Discord открывать WitchWare при принятии приглашения? Для этого лаунчер зарегистрирует в Windows команду запуска для вашей учётной записи.\n\nНажатие «Войти» в Discord может начать подключение через 3 секунды. За это время можно отказаться. Без регистрации заранее откройте лаунчер.";
             msg=InviteReadiness()+"\n"+(lastInviteResult??"С момента запуска приглашений не было.")+"\n\n"+msg;
-            if(MessageBox.Show(this,msg,"Приглашения Discord",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            if(AtelierPrompt.Ask(this,msg,"Приглашения Discord",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
             DiscordLaunch.Set(DiscordApplicationId,LauncherFile,!open);
-            MessageBox.Show(this,open?"Открытие из Discord отключено.":"Открытие из Discord включено.","Приглашения Discord");
-        } catch(Exception){MessageBox.Show(this,"Не удалось изменить команду запуска в Windows. Откройте WitchWare до принятия приглашения.","Приглашения Discord");}
+            AtelierPrompt.Ask(this,open?"Открытие из Discord отключено.":"Открытие из Discord включено.","Приглашения Discord");
+        } catch(Exception){AtelierPrompt.Ask(this,"Не удалось изменить команду запуска в Windows. Откройте WitchWare до принятия приглашения.","Приглашения Discord");}
     }
 }

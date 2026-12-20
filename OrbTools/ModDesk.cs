@@ -156,7 +156,7 @@ internal sealed partial class OrbitalsPC {
             if(choice==null || pending || app.preview)return;
             string question="Удалить установленную копию мода «"+choice.name+"»?\n\n"+
                             "Исходный файл или папка останутся на месте.";
-            if(MessageBox.Show(this,question,"Удаление мода",MessageBoxButtons.YesNo,
+            if(AtelierPrompt.Ask(this,question,"Удаление мода",MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes)Run("remove");
         }
 
@@ -268,7 +268,7 @@ internal sealed partial class OrbitalsPC {
                 notice.ForeColor=Blush;
                 notice.Text=ex.Message;
                 if(ex.Message.Length>145 || ex.Message.Contains("\n"))
-                    MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                    AtelierPrompt.Ask(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
             } finally {
                 pending=false;
                 if(!IsDisposed) {

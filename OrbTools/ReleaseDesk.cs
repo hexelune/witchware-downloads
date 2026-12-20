@@ -14,7 +14,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal sealed partial class OrbitalsPC {
-    const string LocalReleaseTag = "v0.1.0-beta.23";
+    const string LocalReleaseTag = "v0.1.0-beta.24";
     Release latestRelease;
 
     // Both prereleases and stable releases are visible on this endpoint.
@@ -314,7 +314,7 @@ internal sealed partial class OrbitalsPC {
     sealed class ReleaseWindow : Form {
         readonly OrbitalsPC app;
         readonly Label result, instructions;
-        readonly ProgressBar progress;
+        readonly TransferMeter progress;
         readonly Key check,download,folder,close;
         CancellationTokenSource active;
         Release current;
@@ -329,27 +329,35 @@ internal sealed partial class OrbitalsPC {
             StartPosition=FormStartPosition.CenterParent;
             ShowInTaskbar=false;
             ClientSize=new Size(604,455);
-            BackColor=Ink;
-            app.TextAt(this,Text,24,17,550,40,25,Pale,true);
-            app.TextAt(this,"На этом ПК   "+LocalReleaseTag+"  ·  Техноведьма",26,65,544,28,17,Gold,true);
-            app.TextAt(this,"Источник   github.com/hexelune/witchware-downloads",26,96,544,26,15,Muted);
-            result=app.TextAt(this,"",26,137,550,51,16,Blush,true);
-            progress=new ProgressBar{Bounds=new Rectangle(26,186,550,8),Visible=false};
+            BackColor=Ink;DoubleBuffered=true;
+            app.TextAt(this,Text,24,15,505,40,25,Pale,true);
+            app.DialogClose(this,"Закрыть окно обновлений",Close);
+            var card=new Panel{Bounds=new Rectangle(24,62,556,66),BackColor=Footer};
+            Controls.Add(card);
+            app.TextAt(card,"Установлена   "+LocalReleaseTag,12,6,523,27,17,Gold,true);
+            app.TextAt(card,"Источник   github.com/hexelune/witchware-downloads",12,34,523,25,15,Muted);
+            result=app.TextAt(this,"",24,136,556,47,16,Blush,true);
+            progress=new TransferMeter{Bounds=new Rectangle(24,186,556,8),Visible=false,AccessibleName="Загрузка WitchWare"};
             Controls.Add(progress);
             check=app.Btn(this,"Проверить версию",24,204,267,45,PanelColor,()=>Run(false));
             download=app.Btn(this,"Обновить и открыть",303,204,277,45,Ice,()=>Run(true));
             var agree=new ThemeCheck{Bounds=new Rectangle(26,259,550,34),FlatStyle=FlatStyle.Flat,
                 Font=new Font("Segoe UI",15,GraphicsUnit.Pixel),ForeColor=Pale,Checked=Release.OptedIn(LauncherDirectory),
-                Text="Проверять версии при запуске без скачивания файлов"};
+                Text="При запуске только проверять наличие обновлений"};
             Controls.Add(agree);
             agree.Click+=delegate {
                 try {Release.OptIn(LauncherDirectory,agree.Checked);}
-                catch {agree.Checked=Release.OptedIn(LauncherDirectory);MessageBox.Show(this,"Не удалось сохранить выбор.",Text);}
+                catch {agree.Checked=Release.OptedIn(LauncherDirectory);AtelierPrompt.Ask(this,"Не удалось сохранить выбор.",Text);}
             };
             instructions=app.TextAt(this,"",26,300,550,81,15,Muted);
             location=Path.Combine(LauncherDirectory,Release.DirectoryName);
-            folder=app.Btn(this,"Папка обновлений",24,386,267,45,PanelColor,OpenFolder,"folder");
-            close=app.Btn(this,"Закрыть",303,386,277,45,PanelColor,Close);
+            var footer=new Panel{Bounds=new Rectangle(1,390,602,64),BackColor=Footer};
+            Controls.Add(footer);
+            folder=app.Btn(footer,"Папка обновлений",23,11,266,42,PanelColor,OpenFolder,"folder");
+            close=app.Btn(footer,"Готово",425,11,154,42,PanelColor,Close);
+            Paint+=delegate(object sender,PaintEventArgs e){
+                using(var line=new Pen(Edge))e.Graphics.DrawRectangle(line,0,0,Width-1,Height-1);
+            };
             CancelButton=close;
             current=app.latestRelease;
             ShowResult();
@@ -373,7 +381,7 @@ internal sealed partial class OrbitalsPC {
             folder.AccessibleName=folder.Text;
             download.Enabled=current!=null && current.Downloadable && app.ReadyForUpdate();
             instructions.Text=app.ReadyForUpdate()
-                ? "Проверю SHA-256 и перезапущу лаунчер. Если запуск пройдёт успешно, удалю временные файлы. При сбое попробую вернуть прежнюю версию."
+                ? "WitchWare проверит файл и перезапустится. После запуска временные файлы удалятся. При сбое лаунчер попробует вернуть прежнюю версию."
                 : "Завершите установку или закройте игру перед обновлением лаунчера.";
             result.Text=current==null?"Проверьте, вышла ли новая версия.":
                 !current.Newer?(current.Tag==LocalReleaseTag?"Установлена последняя версия   "+current.Tag:"На этом ПК версия новее опубликованной "+current.Tag+"."):
@@ -445,7 +453,7 @@ internal sealed partial class OrbitalsPC {
                 active.Dispose();active=null;
                 preparingRestart=false;
                 if(!IsDisposed) {
-                    close.Text="Закрыть";progress.Visible=false;
+                    close.Text="Готово";progress.Visible=false;
                     if(RestartRequested)Close();
                 }
             }

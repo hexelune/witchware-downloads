@@ -333,7 +333,7 @@ internal sealed partial class OrbitalsPC {
             }
         }
         static void Notice(string text) {
-            MessageBox.Show(text,"Обновления WitchWare",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            AtelierPrompt.Ask(text,"Обновления WitchWare",MessageBoxButtons.OK,MessageBoxIcon.Warning);
         }
     }
 }

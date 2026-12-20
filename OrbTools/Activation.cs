@@ -12,7 +12,9 @@ internal sealed partial class OrbitalsPC {
     static readonly byte[] ActivationContext=Encoding.ASCII.GetBytes("Hex3lune/WitchWare/activate/v1");
     static readonly string[] Grants={
         "RcA7q37/ui4R7FsLSxfW/TfNYuC310LcFvyZA9UdmhY=",
-        "PJBWWXV6LsYkqvmMq+ei4qcr9G7CIeIrPOO4QkPJ660="
+        "PJBWWXV6LsYkqvmMq+ei4qcr9G7CIeIrPOO4QkPJ660=",
+        "FXmgd0fP3v7q6QWxA2drwN4b893eve3e+bgcA6dE/FM=",
+        "MMDgc+OJPsC1PSYVK6mojtUP+7DAj94H6BfCVm1UTKo="
     };
 
     static bool MatchesGrant(byte[] data) {

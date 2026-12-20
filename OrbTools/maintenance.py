@@ -184,6 +184,10 @@ def _save_count(emit, done, total):
         emit(message)
 
 
+class _DamagedProfile(ValueError):
+    """The backup must not replace a known-good automatic snapshot."""
+
+
 def _read_save(path, stage=None, progress=None):
     with zipfile.ZipFile(_local(path)) as z:
         data = _inventory(z, INDEX)
@@ -199,10 +203,19 @@ def _read_save(path, stage=None, progress=None):
             if target:
                 target.parent.mkdir(parents=True, exist_ok=True)
             _unpack(z, name, signature, target)
-            if target and target.name.lower() in SAVE_NAMES:
-                with target.open("rb") as stream:
+            # Keep even damaged originals for salvage before replacing a profile.
+            # All regular snapshots and every restore must pass the same check.
+            if (target or data["kind"] != "before-restore") and Path(name).name.lower() in SAVE_NAMES:
+                with z.open(name) as stream:
                     if stream.read(4) != b"GVAS":
-                        raise ValueError("Повреждено сохранение " + target.name)
+                        raise _DamagedProfile("Повреждено сохранение " + Path(name).name + ".")
+            if target:
+                # SaveDesk shows the checkpoint's time, not the time of extraction.
+                try:
+                    stamp = datetime(*z.getinfo(name).date_time).timestamp()
+                    os.utime(target, (target.stat().st_atime, stamp))
+                except (ValueError, OverflowError, OSError):
+                    pass  # A missing or invalid legacy ZIP timestamp is non-fatal.
     return data
 
 
@@ -263,6 +276,11 @@ def backup(game, emit=print, automatic=True, *, require_user=False):
         emit("Сохранений пока нет. Сначала запустите игру.")
     try:
         return _snapshot(game, files, "auto" if automatic else "manual", emit)
+    except _DamagedProfile as exc:
+        if not automatic or require_user:
+            raise
+        emit(f"{exc} Автокопия пропущена. Предыдущие копии сохранены.")
+        return None
     except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
         raise ValueError("Не удалось проверить новую резервную копию. Сохранения не изменены.") from exc
 

@@ -48,7 +48,7 @@ internal sealed partial class OrbitalsPC {
 
     Key ReportButton(Control parent,int x,int y,int width,Func<string> read){
         Key button=null;
-        const string caption="Копировать отчёт";
+        const string caption="Копировать текст";
         var feedback=new System.Windows.Forms.Timer{Interval=2300};
         Action reset=delegate{
             feedback.Stop();
@@ -84,6 +84,38 @@ internal sealed partial class OrbitalsPC {
         return button;
     }
 
+    Key FriendButton(Control parent,int x,int y,int width){
+        const string caption="Скопировать журнал";
+        Key button=null;
+        var feedback=new System.Windows.Forms.Timer{Interval=3600};
+        Action reset=delegate{
+            feedback.Stop();
+            button.Text=caption;
+            button.Glyph="file";
+            button.Invalidate();
+        };
+        button=Btn(parent,caption,x,y,width,42,Ice,delegate{
+            reset();
+            var owner=button.FindForm();
+            if(CopyFriendReport(owner)){
+                button.Glyph="done";
+                button.Text="Файл готов  ·  Ctrl+V";
+                feedback.Start();
+            } else if(!String.IsNullOrEmpty(FriendReportPath)){
+                if(AtelierPrompt.Ask(owner,"Файл сохранён, но буфер обмена занят. Открыть папку с журналом?",
+                    "Журнал готов",MessageBoxButtons.YesNo)==DialogResult.Yes)
+                    Open(Path.GetDirectoryName(FriendReportPath));
+            } else AtelierPrompt.Ask(owner,FriendReportStatus,"Не удалось создать журнал",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        },"file");
+        button.AccessibleName=caption;
+        button.AccessibleDescription="Создать файл TXT без личных данных и скопировать для вставки в чат.";
+        tips.SetToolTip(button,"Файл TXT для отправки через Ctrl+V. Лаунчер ничего не отправляет сам.\nПапка  ·  %LOCALAPPDATA%\\Hex3lune\\WitchWare\\Reports");
+        feedback.Tick+=delegate{reset();};
+        button.VisibleChanged+=delegate{if(!button.Visible && !button.IsDisposed)reset();};
+        button.Disposed+=delegate{feedback.Dispose();};
+        return button;
+    }
+
     void LayoutLog(bool full){
         output.SetBounds(full?14:10,full?54:9,AreaW-(full?28:19),full?194:141);
         busy.Invalidate();
@@ -97,12 +129,12 @@ internal sealed partial class OrbitalsPC {
         }
         bool played=action=="offline" || action=="host" || action=="join" || action=="web-join" || action=="web-host";
         if(cancelled)hint.Text="Операция остановлена. Можно вернуться в меню.";
-        else if(!ok)hint.Text="Подробности в журнале. Его можно скопировать кнопкой внизу окна.";
-        else if(played)hint.Text="Замеры доступны в разделе «Отчёт FPS». Здесь можно скопировать журнал сеанса.";
+        else if(!ok)hint.Text="Нажмите «Скопировать журнал» и вставьте файл в чат через Ctrl+V.";
+        else if(played)hint.Text="Замеры в «Отчёте FPS». Чтобы поделиться файлом, нажмите «Скопировать журнал», затем Ctrl+V в чате.";
     }
-    Key copyReport;
+    Key copyReport,fileReport;
     void BuildReportTools(){
-        copyReport=ReportButton(footer,676,10,238,delegate{
+        copyReport=ReportButton(footer,435,10,206,delegate{
             if(service.Visible)return ServiceReport();
             if(!busy.Visible || !(output.Visible || fpsCard.Visible))return "";
             string body=CleanLog(output.Text);
@@ -112,11 +144,13 @@ internal sealed partial class OrbitalsPC {
                            action=="web-join" || action=="join"?"Сетевая игра · Напарник":"Журнал";
             return context+"\r\n\r\n"+body;
         });
-        copyReport.Visible=false;
+        fileReport=FriendButton(footer,653,10,238);
+        fileReport.Visible=copyReport.Visible=false;
         EventHandler update=delegate{
             bool active=service.Visible || (busy.Visible && (output.Visible || fpsCard.Visible) && output.TextLength>0);
             if(copyReport.Visible!=active)copyReport.Visible=active;
-            int right=active?256:0;
+            if(fileReport.Visible!=active)fileReport.Visible=active;
+            int right=active?510:0;
             if(footer.Padding.Right!=right)footer.Padding=new Padding(0,0,right,0);
         };
         service.VisibleChanged+=update;
@@ -129,7 +163,7 @@ internal sealed partial class OrbitalsPC {
     static string SeriesDir {get{return Path.Combine(LevelRoot,"results");}}
     Panel service;
     Key serviceBack;
-    Key serviceHistory, serviceLevels;
+    Key serviceHistory, serviceLevels, serviceSummary;
     Label serviceNote;
     Label hardware, telemetry;
     static int detected=-1;
@@ -205,39 +239,57 @@ internal sealed partial class OrbitalsPC {
                 GameOptions.Save(Game,o);
             }
             WriteProfile(idx);
-        } catch(Exception e){MessageBox.Show(this,e.Message,"Не удалось запомнить профиль");}
+        } catch(Exception e){AtelierPrompt.Ask(this,e.Message,"Не удалось запомнить профиль");}
+    }
+    Tab serviceGame,serviceFiles;
+    Tab ServiceTab(string text,string glyph,int x) {
+        var tab=new Tab{Text=text,Glyph=glyph,Bounds=new Rectangle(x,0,222,43),Cursor=Cursors.Hand,
+            Font=new Font("Segoe UI Semibold",15,GraphicsUnit.Pixel),BackColor=Ink,ForeColor=Pale};
+        service.Controls.Add(tab);
+        return tab;
     }
     void BuildService(){
         service=new Panel {Bounds=new Rectangle(AreaX,100,AreaW,410),BackColor=Ink,Visible=false};
         Controls.Add(service);
         serviceBack=Btn(this,"Назад",AreaX+AreaW-148,41,148,42,PanelColor,Home,"back");
         serviceBack.Visible=false;
-        hardware=TextAt(service,"",2,0,AreaW-4,43,15,Muted);
-        Btn(service,"Подобрать профиль",0,47,222,42,Ice,delegate{
+        serviceGame=ServiceTab("Игра и сеансы","offline",0);
+        serviceFiles=ServiceTab("Файлы и ремонт","folder",234);
+        var game=new Panel{Bounds=new Rectangle(0,55,AreaW,325),BackColor=Ink};
+        var files=new Panel{Bounds=game.Bounds,BackColor=Ink,Visible=false};
+        service.Controls.AddRange(new Control[]{game,files});
+        serviceGame.CheckedChanged+=delegate{game.Visible=serviceGame.Checked;};
+        serviceFiles.CheckedChanged+=delegate{files.Visible=serviceFiles.Checked;};
+        serviceGame.Checked=true;
+
+        TextAt(game,"Данные игры",0,4,AreaW,25,17,Blush,true);
+        Btn(game,"Сохранения",0,36,222,46,PanelColor,ShowSaves,"folder");
+        Btn(game,"Моды",234,36,222,46,PanelColor,ShowMods,"levels");
+        TextAt(game,"Сеансы",0,99,AreaW,25,17,Blush,true);
+        serviceHistory=Btn(game,"История",0,131,222,46,PanelColor,ShowAdventures,"guide");
+        tips.SetToolTip(serviceHistory,"Время в игре, частота кадров и рекомендации по сеансам.");
+        var events=Btn(game,"Журнал событий",234,131,222,46,PanelColor,ShowIncidents,"fps");
+        tips.SetToolTip(events,"Автозапись просадок FPS, затемнений и проблем со связью. Только текст на этом ПК.");
+        var card=new Panel{Bounds=new Rectangle(0,194,AreaW,131),BackColor=Footer};
+        game.Controls.Add(card);
+        TextAt(card,"Этот компьютер",15,12,415,24,16,Lilac,true);
+        hardware=TextAt(card,"",15,36,424,42,15,Pale);
+        var profileKey=Btn(card,"Подобрать профиль",14,83,211,38,PanelColor,delegate{
             if(preview)return;
             preset.SelectedIndex=SuggestedProfile(); RememberProfile(); Home();
-        });
-        Btn(service,"Расположение",234,47,222,42,PanelColor,ShowStorage,"folder");
-        TextAt(service,"Данные игры",2,100,154,26,17,Pale,true);
-        var copies=TextAt(service,"Автокопия до запуска и обновления",160,101,292,22,14,Muted);
-        copies.TextAlign=ContentAlignment.MiddleRight;
-        tips.SetToolTip(copies,"Перед игрой и обновлением компонентов сохраняется копия изменённого прогресса.");
-        Btn(service,"Сохранения",0,129,222,42,PanelColor,ShowSaves,"folder");
-        Btn(service,"Моды",234,129,222,42,PanelColor,ShowMods,"levels");
-        TextAt(service,"Файлы игры и лаунчера",2,182,242,26,17,Pale,true);
-        var origin=TextAt(service,"Из комплекта лаунчера",244,183,208,22,14,Muted);
-        origin.TextAlign=ContentAlignment.MiddleRight;
-        tips.SetToolTip(origin,"Обновления берутся из текущего файла лаунчера.");
-        Btn(service,"Проверить файлы",0,211,222,42,PanelColor,()=>Run("check"),"done");
-        Btn(service,"Исправить файлы",234,211,222,42,PanelColor,delegate{
-            if(MessageBox.Show(this,"Заменить отличающиеся компоненты файлами из этого комплекта? Текущие версии будут сохранены отдельно. Сохранения и данные игры останутся на месте.","Восстановление компонентов",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes) Run("repair");
+        },"screen");
+        tips.SetToolTip(profileKey,"Выбрать профиль по характеристикам этого ПК.");
+        Btn(card,"Расположение",235,83,207,38,PanelColor,ShowStorage,"folder");
+
+        TextAt(files,"Компоненты",0,4,AreaW,25,17,Blush,true);
+        TextAt(files,"Для ремонта используются файлы из лаунчера.",0,33,AreaW,25,15,Muted);
+        Btn(files,"Проверить файлы",0,66,222,45,PanelColor,()=>Run("check"),"done");
+        Btn(files,"Исправить файлы",234,66,222,45,PanelColor,delegate{
+            if(AtelierPrompt.Ask(this,"Заменить отличающиеся компоненты файлами из этого комплекта? Текущие версии будут сохранены отдельно. Сохранения и данные игры останутся на месте.","Восстановление компонентов",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes) Run("repair");
         },"shaders");
-        TextAt(service,"Диагностика",2,264,213,26,17,Pale,true);
-        var events=Btn(service,"Журнал событий",234,293,222,42,PanelColor,ShowIncidents,"fps");
-        tips.SetToolTip(events,"Автозапись просадок FPS, затемнений и проблем со связью. Только текст на этом ПК.");
-        serviceHistory=Btn(service,"История приключений",0,293,222,42,PanelColor,ShowAdventures,"guide");
-        tips.SetToolTip(serviceHistory,"Сеансы, время в игре, частота кадров и рекомендации");
-        serviceLevels=Btn(service,"Тест уровней",234,258,222,31,PanelColor,delegate{
+        TextAt(files,"Диагностика",0,131,AreaW,25,17,Blush,true);
+        serviceSummary=Btn(files,"Сохранить сводку",0,162,222,44,PanelColor,ExportServiceReport,"file");
+        serviceLevels=Btn(files,"Тест уровней",234,162,222,44,PanelColor,delegate{
             if(working)return;
             service.Visible=serviceBack.Visible=false;
             OpenLevels();
@@ -250,10 +302,12 @@ internal sealed partial class OrbitalsPC {
             levelClickArea=new Rectangle(p.X-size.Width/2,p.Y-size.Height/2,size.Width,size.Height);
             levelClickAt=Environment.TickCount;
         };
-        var export=Btn(service,"Сохранить отчёт",0,342,222,40,PanelColor,ExportServiceReport,"fps");
-        var remove=Btn(service,"Удалить игру…",234,342,222,40,H(0x482039),UninstallGame);
+        var danger=new Panel{Bounds=new Rectangle(0,231,AreaW,89),BackColor=Footer};
+        files.Controls.Add(danger);
+        TextAt(danger,"Можно оставить прогресс, настройки и исходный файл.",12,13,243,66,15,Muted);
+        var remove=Btn(danger,"Удалить игру…",259,22,184,45,H(0x482039),UninstallGame);
         tips.SetToolTip(remove,"Выбрать, что оставить при удалении Orbitals. По умолчанию исходный файл, сохранения и настройки защищены.");
-        tips.SetToolTip(export,"Текстовый файл со статусом компонентов и показателями FPS. Журналы и пути не включаются.");
+        tips.SetToolTip(serviceSummary,"Текстовый файл со статусом компонентов и показателями FPS. Журналы и пути не включаются.");
         serviceNote=TextAt(service,"",0,385,AreaW,24,14,Muted);
         serviceNote.TextAlign=ContentAlignment.MiddleCenter;
         serviceNote.Click+=delegate {
@@ -263,15 +317,16 @@ internal sealed partial class OrbitalsPC {
     void ShowService(){
         if(working)return;
         home.Visible=options.Visible=busy.Visible=levels.Visible=hint.Visible=settingsButton.Visible=toolsBar.Visible=levelBack.Visible=false;
-        title.Width=284; title.Text="Обслуживание";
+        title.Width=284; title.Text="Сервис"; serviceGame.Checked=true;
         Detect(); hardware.Text=hardwareText;
         bool available=preview?localPlay.Width<AreaW:HasLevelTests();
         serviceLevels.Visible=available;
+        serviceSummary.Width=available?222:AreaW;
         hardware.AutoEllipsis=true;
         tips.SetToolTip(hardware,hardware.Text);
         bool note=!preview && HasSessionNote();
         serviceNote.Text=note?"Открыть отчёт о последней ошибке или паузе в записи →":
-            "Сохраните отчёт в файл или скопируйте его в буфер.";
+            "«Скопировать журнал» создаст файл для отправки в чат.";
         serviceNote.ForeColor=note?Lilac:Muted;
         service.Visible=serviceBack.Visible=footer.Visible=true;
         serviceBack.BringToFront(); AcceptButton=null;
@@ -338,7 +393,7 @@ internal sealed partial class OrbitalsPC {
     }
     void StartSeries(){
         if(!HasLevelTests()||working||preview)return;
-        if(MessageBox.Show(this,"Шесть участков, два виртуальных геймпада, около 15 минут. Не сворачивайте окна игры. Ваше сохранение останется на месте.\n\n"+ProfileNames[preset.SelectedIndex]+"\n\nНачать замеры?","Автотест FPS",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)Run("series");
+        if(AtelierPrompt.Ask(this,"Шесть участков, два виртуальных геймпада, около 15 минут. Не сворачивайте окна игры. Ваше сохранение останется на месте.\n\n"+ProfileNames[preset.SelectedIndex]+"\n\nНачать замеры?","Автотест FPS",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)Run("series");
     }
     static bool usingPreviousKit;
     static string SessionNote {

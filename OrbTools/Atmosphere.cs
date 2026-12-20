@@ -1,5 +1,6 @@
 // Hex3lune's Witchware. AGPL-3.0, see Liftoff-Dev/NOTICE.txt.
 using System;
+using System.Linq;
 using System.Drawing;
 
 using System.IO;
@@ -112,7 +113,11 @@ internal sealed partial class OrbitalsPC {
         };
         hubLaunch=Btn(playHub,"На одном ПК",0,226,222,53,Ice,()=>Run("offline"),"offline");
         Btn(playHub,"Играть по сети",234,226,222,53,PanelColor,NetworkPage,"web");
-        hubHistory=Btn(playHub,"История",0,175,AreaW,42,Ink,ShowAdventures,"guide");
+        hubHistory=Btn(playHub,"История",0,175,254,42,Ink,ShowAdventures,"guide");
+        var saves=Btn(playHub,"Сохранения",264,175,192,42,Ink,ShowSaves,"folder");
+        saves.Utility=true;
+        saves.Font=new Font("Segoe UI Semibold",14,GraphicsUnit.Pixel);
+        tips.SetToolTip(saves,"Создать резервную копию прогресса или восстановить сохранения.");
         hubHistory.Utility=true;
         hubHistory.Font=new Font("Segoe UI Semibold",14,GraphicsUnit.Pixel);
         tips.SetToolTip(hubHistory,"История приключений, время в игре и разбор производительности");
@@ -158,7 +163,8 @@ internal sealed partial class OrbitalsPC {
         hubRepeat.Width=hubLevels.Visible?292:AreaW;
         hubRepeat.Text=idx>=0?"Снова  ·  "+modeNames[idx]:"";
         string summary=AdventureSummary();
-        hubHistory.Text=adventures.Count>0?"История   ·   "+summary:"История приключений";
+        hubHistory.Text=adventures.Count>0?"История  ·  "+AdventureTime(adventures.Sum(e=>(long)e.Seconds)):"История приключений";
+        tips.SetToolTip(hubHistory,summary);
         hubProfile.Text=(preset.SelectedIndex==1?"Слабый ПК  ·  1080p":"Мощный ПК  ·  "+ReadSettings().Resolution+"p");
         title.Text="Orbitals";
         UpdatePadLabel();
@@ -239,6 +245,7 @@ internal sealed partial class OrbitalsPC {
         stars.Tick+=delegate{
             if(!EffectsActive()){SyncAtmosphere();return;}
             AdvanceMagic(stars.Interval/MagicStep);
+            if(bar!=null && bar.Visible)bar.Invalidate();
         };
         Activated+=delegate{SyncAtmosphere();};
         Deactivate+=delegate{StopEffects();};
@@ -415,7 +422,7 @@ internal sealed partial class OrbitalsPC {
         atmosphere=enabled;
         atmosphereButton.Text=enabled?"Атмосфера  ·  вкл":"Атмосфера  ·  выкл";
         if(!WriteAtelier(StyleFile,enabled?"on":"off"))
-            MessageBox.Show(this,"Параметр ателье изменён до закрытия окна. Не удалось сохранить его в папке лаунчера.",Brand);
+            AtelierPrompt.Ask(this,"Параметр ателье изменён до закрытия окна. Не удалось сохранить его в папке лаунчера.",Brand);
         UpdateSky();
         SyncAtmosphere();
         RefreshPointer();
@@ -504,6 +511,11 @@ internal sealed partial class OrbitalsPC {
         WandWindow existing;
         if(wandWindows.TryGetValue(c,out existing))return;
         wandWindows.Add(c,new WandWindow(this,c));
+        if(c is Form && c!=this)c.Paint+=PaintDialogTrim;
+        if(c is ListBox || c is ComboBox || (c is TextBox && ((TextBox)c).Multiline)){
+            c.HandleCreated+=delegate{ThemeScroll(c);};
+            if(c.IsHandleCreated)ThemeScroll(c);
+        }
         c.ControlAdded+=delegate(object sender,ControlEventArgs e){WatchCursor(e.Control);};
         foreach(Control child in c.Controls)WatchCursor(child);
     }

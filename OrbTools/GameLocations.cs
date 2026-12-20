@@ -368,20 +368,11 @@ internal sealed partial class OrbitalsPC {
     }
 
     sealed class StorageWindow : Form {
-        sealed class TransferMeter : ProgressBar {
-            public TransferMeter() {
-                SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
-            }
-            protected override void OnPaint(PaintEventArgs e) {
-                Fill(e.Graphics,PanelColor,0,0,Width,Height);
-                Fill(e.Graphics,Ice,0,0,Width*Value/Maximum,Height);
-            }
-        }
         readonly OrbitalsPC app;
         readonly bool moving;
         readonly TextBox location;
         readonly Label note,status;
-        readonly ProgressBar meter;
+        readonly TransferMeter meter;
         readonly Key browse,apply,close,open,shortcut,exit;
         readonly TextBox current;
         bool active,done;

@@ -358,7 +358,7 @@ internal sealed partial class OrbitalsPC {
         if(!preview) {
             bool update;
             try {update=NeedsKit();}
-            catch(Exception e){MessageBox.Show(this,e.Message,"Ошибка проверки комплекта");return;}
+            catch(Exception e){AtelierPrompt.Ask(this,e.Message,"Ошибка проверки комплекта");return;}
             if(update){
                 if(!EnsureActivation(true)){
                     if(Installed() && File.Exists(Py) && File.Exists(Path.Combine(Tools,"bridge.py")) &&

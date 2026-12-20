@@ -29,7 +29,7 @@ internal sealed partial class OrbitalsPC {
             string result=(await output).Trim();
             await errors;
             if(p.ExitCode!=0)
-                throw new IOException(result.Length>0?result:"Не удалось проверить файлы. Откройте «Сервис» → «Проверить файлы».");
+                throw new IOException(result.Length>0?result:"Не удалось проверить файлы. Откройте «Сервис» → «Файлы и ремонт» → «Проверить файлы».");
             return result;
         }
     }
@@ -110,6 +110,7 @@ internal sealed partial class OrbitalsPC {
             FormClosing+=delegate(object s,FormClosingEventArgs e){if(validating)e.Cancel=true;};
             Explain();
             Shown+=async delegate {
+                if(app.preview)return;
                 try {
                     long count;
                     var value=await RemovalPreview(null);
@@ -157,7 +158,7 @@ internal sealed partial class OrbitalsPC {
                        !long.TryParse(fields[1],out bytes) || bytes<=0)throw new IOException("Не удалось проверить исходный файл.");
                     token=fields[0];
                 } catch(Exception ex) {
-                    MessageBox.Show(this,ex.Message,"Удаление отменено",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                    AtelierPrompt.Ask(this,ex.Message,"Удаление отменено",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                     return;
                 } finally { SetBusy(false); Explain(); }
             }
@@ -166,12 +167,12 @@ internal sealed partial class OrbitalsPC {
                 (settings.Checked?"Оставить настройки игры.":"Удалить активные настройки игры.")+"\n"+
                 (nup.Checked?"Оставить все исходные файлы игры.":"Удаление исходного файла нужно подтвердить отдельно.")+
                 "\n\nУдаление без корзины. Отменить его после начала нельзя.";
-            if(MessageBox.Show(this,summary,"Удаление Orbitals",MessageBoxButtons.YesNo,
+            if(AtelierPrompt.Ask(this,summary,"Удаление Orbitals",MessageBoxButtons.YesNo,
                             MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-            if(path!=null && MessageBox.Show(this,
+            if(path!=null && AtelierPrompt.Ask(this,
                     "Навсегда удалить и этот исходный файл?\n\n"+path+"\n"+RemovalSize(bytes)+
                     "\n\nБез него переустановить игру не получится. «Нет» отменит всю операцию.",
-                    "Подтверждение удаления исходного файла игры",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,
+                    "Удаление исходного файла",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,
                     MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
             Arguments="remove-orbitals"+(saves.Checked?"":" --discard-saves")+
                 (settings.Checked?"":" --discard-settings")+
@@ -190,11 +191,11 @@ internal sealed partial class OrbitalsPC {
     async void UninstallGame(){
         if(working || preview || trackedGame!=null)return;
         if(InsideManagedFolder(System.Reflection.Assembly.GetExecutingAssembly().Location,Root)){
-            MessageBox.Show(this,"Переместите Witchware.exe из служебной папки игры в отдельную папку, затем откройте его снова.",Brand);
+            AtelierPrompt.Ask(this,"Переместите Witchware.exe из служебной папки игры в отдельную папку, затем откройте его снова.",Brand);
             return;
         }
         if(!Installed() || !File.Exists(Py) || !File.Exists(Path.Combine(Tools,"uninstall.py"))){
-            MessageBox.Show(this,"Сначала восстановите компоненты в разделе «Сервис».",Brand);return;
+            AtelierPrompt.Ask(this,"Сначала восстановите компоненты в разделе «Сервис».",Brand);return;
         }
         using(var d=new RemovalDialog(this)){
             if(d.ShowDialog(this)!=DialogResult.OK || String.IsNullOrEmpty(d.Arguments))return;

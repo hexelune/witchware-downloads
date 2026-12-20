@@ -58,6 +58,7 @@ internal sealed partial class OrbitalsPC {
             case "web": cells="...#####.../..#..#..#../.#..#.#..#./#..#...#..#/###########/#..#...#..#/###########/#..#...#..#/.#..#.#..#./..#..#..#../...#####..."; break;
             case "direct": cells=".......####/.......#..#/.......####/......#..../.....#...../....#....../...#......./####......./#..#......./####......."; break;
             case "lan": cells="...#####.../...#...#.../...#####.../.....#...../.#########./.#.......#./####...####/#..#...#..#/####...####"; break;
+            case "file": cells="########../#.....##../#.....###./#.....###./#.......#./#.#####.#./#.......#./#.###...#./#.......#./#########."; break;
             case "copyreport": cells="...#######/...#.....#/#######..#/#..#..#..#/#..#..#..#/#..#######/#.....#.../#.....#.../#######..."; break;
             case "done": cells=".........#/........##/.......##./......##../#....##.../##..##..../.####...../..##......"; break;
             case "sound": cells="....#..#../...##...#./..###.#..#/#####..#.#/#####..#.#/..###.#..#/...##...#./....#..#.."; break;
@@ -458,6 +459,135 @@ internal sealed partial class OrbitalsPC {
     static readonly string[] PadModes={"Авто  ·  по геймпаду","Xbox","PlayStation","Nintendo Switch"};
     static readonly int[] Heights={1440,1620,1800,2160,0};
     static readonly int[] Languages={10,1,0,2,3,4,5,14,9,7,6,11,12,13,8};
+    // A real percentage for file operations and an indeterminate strip for other work.
+    sealed class TransferMeter : Control {
+        int percent;
+        internal bool Pending;
+        internal int Value {
+            get{return percent;}
+            set{percent=Math.Max(0,Math.Min(100,value));Invalidate();}
+        }
+        internal TransferMeter(){
+            AccessibleRole=AccessibleRole.ProgressBar;
+            TabStop=false;
+            SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            var g=e.Graphics;
+            Fill(g,PanelColor,0,0,Width,Height);
+            if(Pending){
+                int phase=(Environment.TickCount & 0x7fffffff)/28%72;
+                for(int x=phase-72;x<Width;x+=72)Fill(g,Lilac,x,0,36,Height);
+                return;
+            }
+            int n=Width*percent/100;
+            if(n>0)Fill(g,Ice,0,0,n,Height);
+            if(n>=4)Fill(g,Gold,n-4,0,4,Height);
+        }
+    }
+
+    // One skin for launcher-owned dialogs. OS file pickers keep their native UI.
+    [DllImport("uxtheme.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    static extern int SetWindowTheme(IntPtr hwnd,string app,string id);
+    static void ThemeScroll(Control c){
+        if(!SystemInformation.HighContrast)SetWindowTheme(c.Handle,"DarkMode_Explorer",null);
+    }
+    static void PaintDialogTrim(object sender,PaintEventArgs e){
+        int w=((Form)sender).ClientSize.Width;
+        var g=e.Graphics;
+        Fill(g,Edge,1,1,w-2,1);
+        Fill(g,Lilac,23,1,34,2);Fill(g,Ice,60,1,12,2);Fill(g,Gold,75,1,4,2);
+    }
+    void ThemeTips(){
+        tips.OwnerDraw=true;
+        tips.BackColor=PanelColor;tips.ForeColor=Pale;
+        tips.Popup+=delegate(object sender,PopupEventArgs e){
+            string text=tips.GetToolTip(e.AssociatedControl);
+            if(String.IsNullOrEmpty(text))return;
+            var size=TextRenderer.MeasureText(text,Font,new Size(368,1200),TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix);
+            e.ToolTipSize=new Size(size.Width+28,size.Height+20);
+        };
+        tips.Draw+=delegate(object sender,DrawToolTipEventArgs e){
+            var b=e.Bounds;
+            Fill(e.Graphics,PanelColor,0,0,b.Width,b.Height);
+            using(var line=new Pen(Edge))e.Graphics.DrawRectangle(line,0,0,b.Width-1,b.Height-1);
+            Fill(e.Graphics,Lilac,0,1,3,b.Height-2);
+            TextRenderer.DrawText(e.Graphics,e.ToolTipText,Font,new Rectangle(14,9,b.Width-24,b.Height-16),
+                Pale,TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix);
+        };
+    }
+
+    sealed class AtelierPrompt : Form {
+        internal static DialogResult Ask(string message,string caption=Brand,MessageBoxButtons buttons=MessageBoxButtons.OK,
+                MessageBoxIcon icon=MessageBoxIcon.None,MessageBoxDefaultButton initial=MessageBoxDefaultButton.Button1){
+            return Ask(null,message,caption,buttons,icon,initial);
+        }
+        internal static DialogResult Ask(IWin32Window owner,string message,string caption=Brand,MessageBoxButtons buttons=MessageBoxButtons.OK,
+                MessageBoxIcon icon=MessageBoxIcon.None,MessageBoxDefaultButton initial=MessageBoxDefaultButton.Button1){
+            using(var pane=new AtelierPrompt(message,caption,buttons,icon,initial)){
+                var parent=owner as Form;
+                while(parent!=null && !(parent is OrbitalsPC))parent=parent.Owner;
+                if(parent!=null)((OrbitalsPC)parent).WatchCursor(pane);
+                if(owner!=null)return pane.ShowDialog(owner);
+                pane.StartPosition=FormStartPosition.CenterScreen;
+                pane.ShowInTaskbar=true;
+                return pane.ShowDialog();
+            }
+        }
+        static string ConfirmText(string caption,string message){
+            if(caption.StartsWith("Удаление") || caption.StartsWith("Подтверждение удаления"))return "Удалить";
+            if(caption.StartsWith("Восстановление"))return "Восстановить";
+            if(caption=="Автотест FPS")return "Начать тест";
+            if(caption=="Журнал готов")return "Открыть папку";
+            if(message.StartsWith("Остановить подготовку"))return "Остановить";
+            if(message.Contains("Открыть официальный установщик"))return "Открыть";
+            return "Да";
+        }
+        Key ActionKey(string label,int x,int y,int w,Color color,DialogResult result){
+            var key=new Key {Text=label,Bounds=new Rectangle(x,y,w,44),BackColor=color,ForeColor=color==Ice?Ink:Pale,
+                Font=new Font("Segoe UI",15,FontStyle.Bold,GraphicsUnit.Pixel),UseMnemonic=false,
+                Cursor=Cursors.Hand,DialogResult=result};
+            Controls.Add(key);
+            return key;
+        }
+        internal AtelierPrompt(string message,string caption,MessageBoxButtons buttons,MessageBoxIcon icon,MessageBoxDefaultButton initial){
+            bool ask=buttons==MessageBoxButtons.YesNo;
+            if(!ask && buttons!=MessageBoxButtons.OK)throw new ArgumentOutOfRangeException("buttons");
+            Text=caption;AutoScaleMode=AutoScaleMode.None;FormBorderStyle=FormBorderStyle.None;
+            StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;DoubleBuffered=true;
+            BackColor=Ink;ForeColor=Pale;Font=new Font("Segoe UI",16,GraphicsUnit.Pixel);
+            const int w=560;
+            var title=new Label{Text=caption,UseMnemonic=false,Font=new Font("Segoe UI",21,FontStyle.Bold,GraphicsUnit.Pixel),
+                TextAlign=ContentAlignment.MiddleLeft,Bounds=new Rectangle(78,8,w-142,66),ForeColor=Pale};
+            Controls.Add(title);
+            var body=new TextBox{Multiline=true,ReadOnly=true,TabStop=false,WordWrap=true,BorderStyle=BorderStyle.None,
+                ScrollBars=ScrollBars.None,BackColor=Ink,ForeColor=Pale,Font=Font,AccessibleName=caption,
+                Text=(message??"").Replace("\r\n","\n").Replace("\n","\r\n"),Bounds=new Rectangle(28,85,w-56,340)};
+            Controls.Add(body);
+            // Use the edit control's actual line breaks including long paths with no spaces.
+            body.CreateControl();
+            int rows=body.GetLineFromCharIndex(body.TextLength)+1;
+            int lines=Math.Min(16,Math.Max(2,rows));
+            body.Height=lines*body.Font.Height+8;
+            if(rows>lines){body.ScrollBars=ScrollBars.Vertical;body.TabStop=true;}
+            int y=body.Bottom+30;
+            ClientSize=new Size(w,y+62);
+            var close=ActionKey("",w-54,12,42,Ink,ask?DialogResult.No:DialogResult.OK);
+            close.Caption=true;close.Height=36;close.Glyph="exit";close.TabStop=false;close.Cursor=Cursors.Default;close.AccessibleName="Закрыть";
+            Key yes=ActionKey(ask?ConfirmText(caption,message):"Понятно",w-222,y,194,Ice,ask?DialogResult.Yes:DialogResult.OK);
+            Key no=ask?ActionKey("Нет",w-390,y,156,PanelColor,DialogResult.No):yes;
+            CancelButton=no;AcceptButton=initial==MessageBoxDefaultButton.Button2?no:yes;
+            ActiveControl=(Control)AcceptButton;
+            Paint+=delegate(object sender,PaintEventArgs e){
+                var g=e.Graphics;
+                Fill(g,Footer,1,y-14,w-2,75);Fill(g,Edge,1,y-14,w-2,1);
+                using(var line=new Pen(Edge))g.DrawRectangle(line,0,0,w-1,Height-1);
+                Tile(g,PanelColor,28,21,40,40,5);
+                Mark(g,icon==MessageBoxIcon.Warning?"shaders":ask?"guide":"done",48,41,icon==MessageBoxIcon.Warning?Gold:Lilac);
+            };
+        }
+    }
+
     void BuildScreen() {
         Text=Brand+"  ·  Orbitals";
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -468,6 +598,7 @@ internal sealed partial class OrbitalsPC {
         FormBorderStyle=FormBorderStyle.None;
         MaximizeBox=false;
         BackColor=Ink;DoubleBuffered=true;
+        ThemeTips();
         LoadAtelier();
         scene=Scene();
         Chrome(850,"min","Свернуть",()=>WindowState=FormWindowState.Minimized);
@@ -540,7 +671,7 @@ internal sealed partial class OrbitalsPC {
                 Fill(g,Edge,14,42,AreaW-28,1);
             }
         };
-        bar=new ProgressBar {Bounds=new Rectangle(0,163,AreaW,4),Style=ProgressBarStyle.Marquee};
+        bar=new TransferMeter {Bounds=new Rectangle(0,163,AreaW,4),Pending=true,AccessibleName="Выполняется операция"};
         busy.Controls.Add(bar);
         pair=TextAt(busy,"",0,180,136,51,33,Gold,true);
         request=TextAt(busy,"",144,181,AreaW-144,53,14,Muted);
@@ -618,7 +749,7 @@ internal sealed partial class OrbitalsPC {
         Btn(levels,"Автотест · 6 сцен",0,368,222,37,Ice,StartSeries);
         Btn(levels,"Результаты",234,368,222,37,PanelColor,delegate{
             if(Directory.Exists(SeriesDir))Open(SeriesDir);
-            else MessageBox.Show(this,"Здесь появятся отчёты после первого автотеста.");
+            else AtelierPrompt.Ask(this,"Здесь появятся отчёты после первого автотеста.");
         });
     }
     void OpenLevels() {
@@ -928,7 +1059,7 @@ internal sealed partial class OrbitalsPC {
     void OpenOptions() {
         if(working) return;
         try { editing=GameOptions.Load(Game); }
-        catch(Exception ex){ MessageBox.Show(this,ex.Message,"Настройки");return; }
+        catch(Exception ex){ AtelierPrompt.Ask(this,ex.Message,"Настройки");return; }
         home.Visible=busy.Visible=hint.Visible=settingsButton.Visible=false;
         options.Visible=true;toolsBar.Visible=false;footer.Visible=true;
         title.Width=251;title.Text="Настройки игры";
@@ -976,7 +1107,7 @@ internal sealed partial class OrbitalsPC {
             preset.SelectedIndex=optPreset.SelectedIndex;
             buttons.SelectedIndex=optButtons.SelectedIndex;
             Home();
-        } catch(Exception ex){ MessageBox.Show(this,ex.Message,"Не удалось сохранить настройки"); }
+        } catch(Exception ex){ AtelierPrompt.Ask(this,ex.Message,"Не удалось сохранить настройки"); }
     }
 }
 

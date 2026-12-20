@@ -115,7 +115,7 @@ internal sealed partial class OrbitalsPC {
         void OpenSaves() {
             string path=FolderExists(UserSaves)?UserSaves:Saves;
             if(FolderExists(path))app.Open(path+Path.DirectorySeparatorChar);
-            else MessageBox.Show(this,"Папка сохранений недоступна. Если вы ещё не играли, сначала запустите Orbitals.",Text);
+            else AtelierPrompt.Ask(this,"Папка сохранений недоступна. Если вы ещё не играли, сначала запустите Orbitals.",Text);
         }
         void OpenCopies() {
             if(FolderExists(Copies))app.Open(Copies+Path.DirectorySeparatorChar);
@@ -243,12 +243,12 @@ internal sealed partial class OrbitalsPC {
                 long bytes;
                 if(ReadKind(path,out bytes)==null)throw new InvalidDataException();
             } catch {
-                MessageBox.Show(this,"Выберите локальный ZIP с резервной копией Orbitals, созданной в WitchWare. Проверьте доступ к файлу.",
+                AtelierPrompt.Ask(this,"Выберите локальный ZIP с резервной копией Orbitals, созданной в WitchWare. Проверьте доступ к файлу.",
                     "Не удалось открыть копию",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                 LoadCopies();
                 return;
             }
-            if(MessageBox.Show(this,"Восстановить эту копию?\n\n"+description+
+            if(AtelierPrompt.Ask(this,"Восстановить эту копию?\n\n"+description+
                     "\n\nПрогресс и настройки из сохранения заменят текущие. Перед заменой WitchWare проверит архив и создаст копию текущих сохранений, если они есть.",
                     "Восстановление сохранений",MessageBoxButtons.YesNo,MessageBoxIcon.Question,
                     MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
