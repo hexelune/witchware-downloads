@@ -453,11 +453,12 @@ def controller_art(status=None):
         pad_art.ensure(GAME)
     except (OSError, ValueError, RuntimeError, ImportError, subprocess.SubprocessError) as exc:
         emit("Оригинальный рисунок DualSense недоступен. Использую стандартный рисунок. " + str(exc))
-    for side in ("l", "r"):
-        name = f"xbox_{side}.bgra"
+    for name in ("xbox_l.bgra", "xbox_r.bgra", "desktop.bgra"):
+        keys = name == "desktop.bgra"
+        expected = 12 * 1024 * 1024 if keys else 2048 * 1024 * 4
         src, dest = HOME / "OrbTools/art" / name, GAME / "pad_art" / name
         try:
-            if not src.is_file() or src.stat().st_size != 2048 * 1024 * 4:
+            if not src.is_file() or src.stat().st_size != expected:
                 raise ValueError("Не найден файл " + name)
             if dest.is_file() and hashlib.sha256(dest.read_bytes()).digest() == hashlib.sha256(src.read_bytes()).digest():
                 continue
@@ -466,7 +467,7 @@ def controller_art(status=None):
                 shutil.copyfile(src, Path(tmp) / name)
                 (Path(tmp) / name).replace(dest)
         except (OSError, ValueError) as exc:
-            emit("Рисунок Xbox недоступен. Использую стандартный рисунок. " + str(exc))
+            emit(("Нет значков клавиатуры. " if keys else "Рисунок Xbox недоступен. ") + "Использую стандартные значки. " + str(exc))
 
 
 def verify():
@@ -761,7 +762,7 @@ def main():
                                       "web-host", "web-join"])
     ap.add_argument("--source", type=Path)
     ap.add_argument("--profile", choices=["smooth", "light"], default="smooth")
-    ap.add_argument("--buttons", choices=["auto", "xbox", "playstation", "nintendo"])
+    ap.add_argument("--buttons", choices=["auto", "xbox", "playstation", "nintendo", "keyboard"])
     ap.add_argument("--flicker", action="store_true")
     ap.add_argument("--presence", action="store_true")
     args = ap.parse_args()

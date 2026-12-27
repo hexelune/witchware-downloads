@@ -438,7 +438,7 @@ internal sealed partial class OrbitalsPC {
         }
         internal bool HasFocus(Form form) {
             return !Blocked && form!=null && !form.IsDisposed && form.IsHandleCreated &&
-                (form==owner || form==Test || ((form is VirtualLanChoice || form is QuickGuide || form is AdventureBook || form is IncidentBook || form is ActivationWindow || form is ReleaseWindow ||
+                (form==owner || form==Test || ((form is VirtualLanChoice || form is QuickGuide || form is ControlGuide || form is BindingDesk || form is AdventureBook || form is IncidentBook || form is ActivationWindow || form is ReleaseWindow ||
                  form is SaveDesk || form is ModDesk || form is RemovalDialog) && form.Owner==owner)) &&
                 Form.ActiveForm==form && form.Visible && form.Enabled && GetForegroundWindow()==form.Handle;
         }
@@ -637,6 +637,8 @@ internal sealed partial class OrbitalsPC {
         readonly Font textFont=new Font("Segoe UI Semibold",15,GraphicsUnit.Pixel);
         readonly Font symbolFont=new Font("Segoe UI Symbol",21,GraphicsUnit.Pixel);
         readonly short[] drawnAxes=new short[6];
+        readonly int[] zones=new int[2];
+        readonly Func<int,int,int,int[]> filter;
         string feedback="",drawnBattery;
         int drawnButtons;
         PadDevice drawn;
@@ -644,6 +646,12 @@ internal sealed partial class OrbitalsPC {
         internal PadInspector(OrbitalsPC owner,AtelierInputController source) {
             app=owner;
             input=source;
+            if(owner.selectedGame!=null && owner.selectedGame.Input!=null &&
+               (owner.options.Visible || owner.home.Visible || owner.service.Visible)) {
+                var values=owner.DisplayedInput();
+                zones[0]=values.LeftZone;zones[1]=values.RightZone;
+                filter=owner.selectedGame.Input.PreviewStick;
+            }
             Text="Проверка геймпада";
             ClientSize=new Size(680,440);
             AutoScaleMode=AutoScaleMode.None;
@@ -675,7 +683,7 @@ internal sealed partial class OrbitalsPC {
                 drawnButtons=d.Buttons;
                 drawnBattery=d.Battery;
                 for(int i=0;i<6;i++) {
-                    if(drawnAxes[i]/256!=d.Axes[i]/256)changed=true;
+                    if(drawnAxes[i]!=d.Axes[i])changed=true;
                     drawnAxes[i]=d.Axes[i];
                 }
             }
@@ -703,10 +711,23 @@ internal sealed partial class OrbitalsPC {
             using(var rim=new Pen(down?Ice:Edge,2))g.DrawEllipse(rim,x-43,y-43,86,86);
             Fill(g,PanelColor,x-37,y,75,1);
             Fill(g,PanelColor,x,y-37,1,75);
-            int dx=d==null?0:d.Axes[2*at]*31/32767;
-            int dy=d==null?0:d.Axes[2*at+1]*31/32767;
-            using(var thumb=new SolidBrush(down?Ice:Lilac))g.FillEllipse(thumb,x+dx-10,y+dy-10,20,20);
-            Write(g,caption,x-45,y+46,90,25,down?Blush:Muted);
+            int ax=d==null?0:d.Axes[2*at], ay=d==null?0:d.Axes[2*at+1];
+            int[] v=filter==null?new[]{ax,ay}:filter(ax,ay,zones[at]);
+            int radius=(int)Math.Round(zones[at]*.4);
+            if(radius>0)using(var area=new SolidBrush(H(0x59203e)))
+                g.FillEllipse(area,x-radius,y-radius,radius*2,radius*2);
+            int dx=(int)Math.Round(v[0]*36.0/32767), dy=(int)Math.Round(v[1]*36.0/32767);
+            using(var thumb=new SolidBrush(down?Ice:Lilac))g.FillEllipse(thumb,x+dx-7,y+dy-7,14,14);
+            if(filter!=null && d!=null) {
+                int px=(int)Math.Round(ax*36.0/32767), py=(int)Math.Round(ay*36.0/32767);
+                using(var raw=new SolidBrush(Gold))g.FillEllipse(raw,x+px-2,y+py-2,5,5);
+                Write(g,caption+"  ·  "+zones[at]+" %",x-56,y+46,112,23,down?Blush:Muted);
+                Write(g,Travel(ax,ay)+" → "+Travel(v[0],v[1]),x-61,y+69,122,24,Lilac);
+            } else Write(g,caption,x-45,y+46,90,25,down?Blush:Muted);
+        }
+        static string Travel(int x,int y) {
+            double length=Math.Sqrt((double)x*x+(double)y*y)*100/32767;
+            return Math.Min(100,(int)Math.Round(length))+"%";
         }
         void Trigger(Graphics g,PadDevice d,int side,int x,string label) {
             int value=d==null?0:Math.Max(0,(int)d.Axes[4+side]);
@@ -745,7 +766,8 @@ internal sealed partial class OrbitalsPC {
             Keycap(g,d,2,ps?"□":n?"Y":"X",506,246,42,ps);
             Keycap(g,d,1,ps?"○":n?"A":"B",604,246,42,ps);
             Keycap(g,d,0,ps?"×":n?"B":"A",555,293,42,ps);
-            Write(g,feedback==""?"Нажатые кнопки подсвечиваются":feedback,170,369,367,24,Lilac);
+            if(filter!=null && d!=null)Write(g,"До → после фильтра",222,329,236,21,Muted);
+            Write(g,feedback==""?(filter!=null && d!=null?"Предпросмотр  ·  SDL":"Нажатые кнопки подсвечиваются"):feedback,170,369,367,24,Lilac);
             Write(g,"Закрыть  ·  "+(ps?"Options":n?"+":"Start")+" / F8 / Esc",170,395,367,24,Muted);
         }
     }

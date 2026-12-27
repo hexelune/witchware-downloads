@@ -373,7 +373,7 @@ static const IniOpt INI_INPUT[]={
   {"pad_deadzone_right","10","Right stick radial dead zone, percent 0..30"},
   {"pad_rumble_percent","100","Motor strength, percent 0..100. F10 can disable vibration."},
   {"pad_xinput","0","Use Xbox controllers only via Windows XInput. Restart required."},
-  {"button_layout","auto","Orbitals prompts and lobby pads: auto, nintendo, xbox, playstation"},
+  {"button_layout","auto","Orbitals prompts and lobby pads: auto, nintendo, xbox, playstation, keyboard"},
   {"button_accept_bottom","0","With xbox/playstation: 1 = bottom accept, right back; jump stays on the bottom button"},
   {"mouse_right_stick","0","Mouse controls the right stick. F2 toggles mouse capture. IJKL also controls the right stick."},
   {"mouse_sensitivity","1.00","Mouse sensitivity: F1 10%..500% goes from 5x to 1250x speed, on a curve so 100% stays close to before"},
@@ -639,7 +639,12 @@ int swr_main(int argc, char** argv){
   char ini[1400];
   snprintf(ini,sizeof ini,"%s%s.ini",g_exedir,g_exename); ini_open(ini);
   const char* layout=getenv("SWR_BUTTON_LAYOUT");
-  orbitals_buttons_ini("button_layout",layout && *layout ? layout : ini_get("button_layout","auto"));
+  if(!layout || !*layout) layout=ini_get("button_layout","auto");
+  /* Only the desktop frontend draws keyboard glyphs. The game's own input
+     contexts and its real gamepad family stay in automatic mode. */
+  backend_ini("desktop_icons",layout);
+  backend_ini("desktop_keys",ini_get("desktop_keys",""));
+  orbitals_buttons_ini("button_layout",!strcmp(layout,"keyboard")?"auto":layout);
   g_pad_configured=1;
   for(int i=1;i<argc;i++){
     if(!strcmp(argv[i],"-v")){

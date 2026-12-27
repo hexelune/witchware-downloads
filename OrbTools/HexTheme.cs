@@ -47,6 +47,10 @@ internal sealed partial class OrbitalsPC {
     static void Mark(Graphics g, string kind, int x, int y, Color color) {
         string cells;
         switch(kind) {
+            case "desktop":
+                BitmapGlyph(g,"###########/#.........#/#.#.#.#.#.#/#.........#/#.#.#.#.#.#/#.........#/#..#####..#/###########",x-6,y,2,color);
+                BitmapGlyph(g,".###./#.#.#/#.#.#/#####/#...#/#...#/#...#/.###.",x+12,y,2,color);return;
+            case "keyboard": cells="#############/#...........#/#.#.#.#.#.#.#/#...........#/#.#.#.#.#.#.#/#...........#/#..#######..#/#...........#/#############";break;
             case "gear": cells="....###..../.##.###.##./.#########./..##...##../###.....###/###..#..###/###.....###/..##...##../.#########./.##.###.##./....###....";break;
             case "screen": cells="###########/#.........#/#.........#/#.........#/#.........#/#.........#/###########/.....#...../...#####...";break;
             case "host": cells="...##.../...##.../...##.../########/########/...##.../...##.../...##..."; break;
@@ -256,6 +260,11 @@ internal sealed partial class OrbitalsPC {
         }
     }
     sealed class ChoiceBox : ComboBox {
+        internal bool Devices;
+        int Icon(Graphics g,int index,int x,int y,Color color){
+            if(!Devices || index<0)return 0;
+            Mark(g,index==4?"desktop":index==0?"gear":"offline",x+21,y,color);return 36;
+        }
         bool hover;
         protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
         protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;Invalidate();}
@@ -266,14 +275,16 @@ internal sealed partial class OrbitalsPC {
             if(e.Index<0)return;
             bool sel=(e.State&DrawItemState.Selected)!=0;
             using(var b=new SolidBrush(sel?H(0x522341):PanelColor)) e.Graphics.FillRectangle(b,e.Bounds);
+            int icon=Icon(e.Graphics,e.Index,e.Bounds.X+5,e.Bounds.Y+e.Bounds.Height/2,sel?Blush:Lilac);
             TextRenderer.DrawText(e.Graphics,Items[e.Index].ToString(),Font,
-                new Rectangle(e.Bounds.X+12,e.Bounds.Y,e.Bounds.Width-18,e.Bounds.Height),sel?Blush:Pale,Mid);
+                new Rectangle(e.Bounds.X+12+icon,e.Bounds.Y,e.Bounds.Width-18-icon,e.Bounds.Height),sel?Blush:Pale,Mid);
         }
         void PaintValue(Graphics g) {
             Fill(g,Ink,0,0,Width,Height);
             Tile(g,Focused||hover?Lilac:Edge,0,0,Width,Height,5);
             Tile(g,H(0x211b32),1,1,Width-2,Height-2,4);
-            TextRenderer.DrawText(g,Text,Font,new Rectangle(14,-1,Width-54,Height),Pale,Mid);
+            int icon=Icon(g,SelectedIndex,5,Height/2,Lilac);
+            TextRenderer.DrawText(g,Text,Font,new Rectangle(14+icon,-1,Width-54-icon,Height),Pale,Mid);
             Mark(g,"down",Width-23,Height/2,hover?Blush:Lilac);
         }
         protected override void WndProc(ref Message m){
@@ -432,6 +443,7 @@ internal sealed partial class OrbitalsPC {
             ForeColor=Pale, DrawMode=DrawMode.OwnerDrawFixed, ItemHeight=32, MaxDropDownItems=9,
             Cursor=Cursors.Hand,DropDownStyle=ComboBoxStyle.DropDownList,FlatStyle=FlatStyle.Flat,
             AccessibleName=label,Font=new Font("Segoe UI Semibold",15,GraphicsUnit.Pixel) };
+        combo.Devices=Object.ReferenceEquals(items,PadModes);
         combo.Items.AddRange(items);combo.SelectedIndex=0;
         parent.Controls.Add(combo);return combo;
     }
@@ -456,7 +468,7 @@ internal sealed partial class OrbitalsPC {
     static readonly string[] ProfileKeys={"smooth","light"};
     static readonly string[] ProfileNames={"Мощный ПК  ·  цель 60 FPS","Слабый ПК  ·  цель 60 FPS"};
     const string ProfileTip="Мощный ПК использует выбранное разрешение (по умолчанию 1440p).\nСлабый ПК запускает игру в 1080p, сохраняя ваш выбор разрешения.\nЧастота кадров зависит от сцены и мощности ПК.";
-    static readonly string[] PadModes={"Авто  ·  по геймпаду","Xbox","PlayStation","Nintendo Switch"};
+    static readonly string[] PadModes={"Авто  ·  по устройству","Xbox","PlayStation","Nintendo Switch","Клавиатура и мышь"};
     static readonly int[] Heights={1440,1620,1800,2160,0};
     static readonly int[] Languages={10,1,0,2,3,4,5,14,9,7,6,11,12,13,8};
     // A real percentage for file operations and an indeterminate strip for other work.
@@ -641,7 +653,7 @@ internal sealed partial class OrbitalsPC {
         netPane.Paint+=delegate(object sender,PaintEventArgs e){Fill(e.Graphics,Edge,0,258,AreaW,1);};
         preset=Choice(netPane,"Профиль",271,161,ProfileNames);
         profileHint=TextAt(netPane,"",0,317,AreaW,23,14,Muted);
-        buttons=Choice(netPane,"Геймпад",350,161,PadModes);
+        buttons=Choice(netPane,"Подсказки",350,161,PadModes);
         tips.SetToolTip(preset,ProfileTip);
         tips.SetToolTip(profileHint,ProfileTip);
         tips.SetToolTip(buttons,"Авто определяет тип контроллера через SDL. Если драйвер скрывает модель, выберите её вручную.");
@@ -836,14 +848,12 @@ internal sealed partial class OrbitalsPC {
             Cursor=Cursors.Hand,FlatStyle=FlatStyle.Flat };
         tips.SetToolTip(checkFlashes,"На один запуск измеряет яркость и интервалы опроса ввода. Результат в «Отчёте FPS» → «Подробности». Возможна небольшая нагрузка на GPU.");
         videoPage.Controls.Add(checkFlashes);
-        optButtons=Choice(controlPage,"Подсказки кнопок",0,col,PadModes);
-        keyPlayer=Choice(controlPage,"Клавиатура",53,col,"Игрок 1","Игрок 2");
+        BuildDesktopOptions(col);
         lang=Choice(systemPage,"Язык игры",0,col,"Русский","English","日本語","Français","Deutsch","Italiano","Español","Español (Latinoamérica)","Português","한국어","简体中文","繁體中文","English (UK)","Français (Canada)","Nederlands");
         atmosphereCheck=new ThemeCheck {Text="Атмосфера ателье",Bounds=new Rectangle(3,62,440,40),ForeColor=Pale,BackColor=Ink,Cursor=Cursors.Hand,FlatStyle=FlatStyle.Flat};
         systemPage.Controls.Add(atmosphereCheck);
         OptionNote(systemPage,125,133,"shaders","Магия ателье",
             "Нажмите на небо, чтобы зажечь созвездие. Нажмите на кота, чтобы он замурчал. Во время игры эффекты приостанавливаются.");
-        Btn(controlPage,"Проверить геймпад   ·   F8",0,121,AreaW,47,PanelColor,ShowAtelierPadTest,"offline");
         TextAt(soundPage,"Громкость игры",0,10,164,30,15,Muted,true).TextAlign=ContentAlignment.MiddleLeft;
         volume=new PadSlider(100,1,5) {Bounds=new Rectangle(166,9,228,33),AccessibleName="Громкость"};
         soundPage.Controls.Add(volume);
@@ -855,8 +865,6 @@ internal sealed partial class OrbitalsPC {
             "Меняется только громкость Orbitals. Чтобы отключить звуки ателье вместе с эффектами, откройте «Система» и снимите флажок «Атмосфера ателье».");
         volumeValue.TextAlign=ContentAlignment.MiddleRight;
         volume.ValueChanged+=delegate{volumeValue.Text=volume.Value+" %";};
-        OptionNote(controlPage,183,93,"offline","Игра по сети",
-            "Оставьте клавиатуру у игрока 1. В режиме «Авто» значки кнопок подстроятся под ваш геймпад.");
         videoTab.CheckedChanged+=delegate{videoPage.Visible=videoTab.Checked;};
         inputTab.CheckedChanged+=delegate{controlPage.Visible=inputTab.Checked;};
         soundTab.CheckedChanged+=delegate{soundPage.Visible=soundTab.Checked;};
@@ -868,13 +876,13 @@ internal sealed partial class OrbitalsPC {
     // Native TrackBar invalidates its own thumb rectangle. With a custom thumb
     // this leaves trails and gives the pointer a different range from the paint.
     sealed class PadSlider : Control {
-        internal readonly int Maximum,SmallChange,LargeChange;
-        internal int Minimum {get{return 0;}}
+        internal readonly int Minimum,Maximum,SmallChange,LargeChange;
         int current,grabOffset,wheel;
         bool dragging;
         internal event EventHandler ValueChanged;
-        internal PadSlider(int maximum,int step,int pageStep) {
-            Maximum=maximum; SmallChange=step; LargeChange=pageStep;
+        internal PadSlider(int maximum,int step,int pageStep,int minimum=0) {
+            if(maximum<=minimum || step<=0 || pageStep<=0)throw new ArgumentOutOfRangeException();
+            Minimum=current=minimum; Maximum=maximum; SmallChange=step; LargeChange=pageStep;
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.Opaque|
                      ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw|ControlStyles.Selectable,true);
             TabStop=true;BackColor=Ink;Cursor=Cursors.Hand;
@@ -905,10 +913,11 @@ internal sealed partial class OrbitalsPC {
         int Px(int units){return Math.Max(1,(units*ClientSize.Height+17)/34);}
         int Inset {get{return Math.Min(Px(11),ClientSize.Width/2);}}
         int Travel {get{return Math.Max(1,ClientSize.Width-2*Inset);}}
-        int Thumb {get{return Inset+(Travel*Value+Maximum/2)/Maximum;}}
+        int Range {get{return Maximum-Minimum;}}
+        int Thumb {get{return Inset+(Travel*(Value-Minimum)+Range/2)/Range;}}
         void SetFromMouse(int x) {
             int position=Math.Max(0,Math.Min(Travel,x-grabOffset-Inset));
-            Value=(position*Maximum+Travel/2)/Travel;
+            Value=Minimum+(position*Range+Travel/2)/Travel;
         }
         protected override void OnPaint(PaintEventArgs e) {
             var g=e.Graphics;
@@ -916,7 +925,7 @@ internal sealed partial class OrbitalsPC {
             int y=ClientSize.Height/2,x=Thumb,half=Px(6),tall=Px(9),edge=Inset-half,h=Px(3);
             if(edge>=0 && ClientSize.Width>2*Inset) {
                 Tile(g,Edge,edge,y-h,ClientSize.Width-2*edge,2*h,Px(2));
-                if(Value>0)Tile(g,Enabled?Lilac:InactiveLine,edge,y-h,x-edge,2*h,Px(2));
+                if(Value>Minimum)Tile(g,Enabled?Lilac:InactiveLine,edge,y-h,x-edge,2*h,Px(2));
                 Tile(g,Enabled?(Focused?Gold:Ice):InactiveInk,x-half,y-tall,2*half,2*tall,h);
                 if(Focused && ShowFocusCues)ControlPaint.DrawFocusRectangle(g,new Rectangle(1,1,Width-2,Height-2),Pale,Ink);
             }
@@ -1002,8 +1011,10 @@ internal sealed partial class OrbitalsPC {
         tips.SetToolTip(padXbox,"Игра будет видеть только контроллеры XInput. На навигацию по лаунчеру это не влияет.");
         padHint=TextAt(padPage,"",0,186,AreaW,30,14,Muted);
         padHint.TextAlign=ContentAlignment.MiddleLeft;
-        padTest=Btn(padPage,"Проверить вибрацию",0,225,266,45,PanelColor,TestPadOptions,"offline");
-        Btn(padPage,"Сбросить",278,225,178,45,PanelColor,delegate {LoadPadOptions(new GameOptions.Values());});
+        padTest=Btn(padPage,"Вибрация",0,225,150,45,PanelColor,TestPadOptions,"offline");
+        tips.SetToolTip(padTest,"Отправить геймпаду короткий импульс с выбранной силой.");
+        Btn(padPage,"Стики  ·  F8",160,225,149,45,PanelColor,ShowAtelierPadTest);
+        Btn(padPage,"Сбросить",319,225,137,45,PanelColor,delegate {LoadPadOptions(new GameOptions.Values());});
         padPage.Paint+=delegate(object sender,PaintEventArgs e){Fill(e.Graphics,Edge,0,104,AreaW,1);};
         padVibration.CheckedChanged+=delegate {RefreshPadOptions();};
         rumblePercent.ValueChanged+=delegate {RefreshPadOptions();};
@@ -1012,7 +1023,7 @@ internal sealed partial class OrbitalsPC {
         Deactivate+=delegate{xboxPulse.Stop();};
         Disposed+=delegate{xboxPulse.Stop();};
     }
-    void LoadPadOptions(GameOptions.Values o) {
+    void LoadPadOptions(InputValues o) {
         leftZone.Value=o.LeftZone;
         rightZone.Value=o.RightZone;
         rumblePercent.Value=o.RumblePercent;
@@ -1027,7 +1038,7 @@ internal sealed partial class OrbitalsPC {
         padHint.Text=!padVibration.Checked?"Вибрация выключена. Включите здесь или в игре по F10.":
             rumblePercent.Value==0?"При 0 % вибрация отключена. Увеличьте силу для проверки.":
             padXbox.Checked?"Для проверки оставьте подключённым один геймпад Xbox.":
-            "Проверка всех кнопок и стиков — F8.";
+            "F8  ·  Сравнить отклонение стиков до и после фильтра.";
     }
     void TestPadOptions() {
         if(!padPage.Visible || !padTest.Enabled || working || trackedGame!=null || preview || Form.ActiveForm!=this)return;
@@ -1071,8 +1082,7 @@ internal sealed partial class OrbitalsPC {
         atmosphereCheck.Checked=atmosphere;
         vsync.SelectedIndex=o.VSyncMode+1;
         frameMeter.SelectedIndex=o.FpsCounter?1+o.FpsCorner:0;
-        optButtons.SelectedIndex=buttons.SelectedIndex;
-        keyPlayer.SelectedIndex=o.KeyboardPlayer==2?1:0;
+        LoadDesktopOptions(o,buttons.SelectedIndex);
         LoadPadOptions(o);
         lang.SelectedIndex=Math.Max(0,Array.IndexOf(Languages,o.Language));
         volume.Value=o.Volume; volumeValue.Text=o.Volume+" %";
@@ -1089,13 +1099,7 @@ internal sealed partial class OrbitalsPC {
             o.VSyncMode=vsync.SelectedIndex-1;
             o.FpsCounter=frameMeter.SelectedIndex!=0;
             if(o.FpsCounter)o.FpsCorner=frameMeter.SelectedIndex-1;
-            o.ButtonLayout=Layouts[optButtons.SelectedIndex];
-            o.KeyboardPlayer=keyPlayer.SelectedIndex+1;
-            o.LeftZone=leftZone.Value;
-            o.RightZone=rightZone.Value;
-            o.RumblePercent=rumblePercent.Value;
-            o.Vibration=padVibration.Checked;
-            o.XboxOnly=padXbox.Checked;
+            ReadInputOptions(o);
             o.Language=Languages[lang.SelectedIndex];
             o.Volume=volume.Value;
             bool profileChanged=optPreset.SelectedIndex!=ReadProfileIndex();

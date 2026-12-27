@@ -362,9 +362,12 @@ static uint64_t guest_tick(void) {
     return swr_guest_ticks();
 }
 
-static void finish_item(uint64_t n, const pq_item *item, int dropped) {
-    double t = dropped ? -1.0 : (now_ns() - t0_ns) / 1e9;
-    uint64_t tick = item->frame_number && !dropped ? guest_tick() : 0;
+static void finish_item(uint64_t n, const pq_item *item, int result) {
+    // A transient resize can invalidate both acquire attempts. Like a minimized
+    // window it must retire the guest frame or ListFrameHistory waits forever.
+    // Keep the drop visible to the host, without counting it as a shown frame.
+    double t = result ? -1.0 : (now_ns() - t0_ns) / 1e9;
+    uint64_t tick = item->frame_number && result >= 0 ? guest_tick() : 0;
     AcquireSRWLockExclusive(&g_p.lk);
     g_p.tring[n % TRING].n = n; g_p.tring[n % TRING].t = t;
     g_p.tring[n % TRING].native = item->native;
@@ -994,7 +997,12 @@ static unsigned __stdcall present_main(void *arg) {
         int r = present_one(&it);
         if (r == 1) r = present_one(&it);   // the swapchain was out of date: once more at the new size
         free(it.capture_path);
-        if (r) { if (!atomic_fetch_add(&g_p.dropped, 1)) VKLOG("present %llu dropped (no usable swapchain: %d)", (unsigned long long)n, r); finish_item(n, &it, 1); continue; }
+        if (r) {
+            if (!atomic_fetch_add(&g_p.dropped, 1))
+                VKLOG("present %llu dropped (no usable swapchain: %d)", (unsigned long long)n, r);
+            finish_item(n, &it, r);
+            continue;
+        }
         uint64_t now = now_ns();
         atomic_fetch_add(&g_p.count, 1); atomic_fetch_add(&g_vk.presents, 1);
         if (story_load) lan_after_present(story_load);

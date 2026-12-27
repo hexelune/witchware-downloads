@@ -1759,8 +1759,14 @@ static VkDescriptorSet write_set_(const vks_shader *sh, int st, int *swrites, in
                 vkt_image *im;
                 o->imageView = tex_view_m(tid, b, &o->imageLayout, &im);
 #ifdef _WIN32
-                if (join_slot && im && o->imageView && b->binding == 2) {
+                if (join_slot && im && im->pad_glow && o->imageView && b->binding == 4) {
+                    vkt_image *art = vkt_desktop_glow(im, join_slot - 1);
+                    if (art != im) { im = art; o->imageView = art->view; o->imageLayout = art->rest; }
+                } else if (join_slot && im && o->imageView && b->binding == 2) {
                     vkt_image *art = vkt_pad_join_image(im, join_slot - 1);
+                    if (art != im) { im = art; o->imageView = art->view; o->imageLayout = art->rest; }
+                } else if (im && im->key_icon && o->imageView && b->vtype == VK_IMAGE_VIEW_TYPE_2D && !b->ms && !b->depth) {
+                    vkt_image *art = vkt_desktop_image(im);
                     if (art != im) { im = art; o->imageView = art->view; o->imageLayout = art->rest; }
                 }
 #endif
@@ -2038,6 +2044,25 @@ static int pad_join_slot(const p_draw_idx *di, const vks_shader *fs) {
     if (!(y > .74f && y < .83f)) return 0;
     if (x > .09f && x < .29f) return 1;
     if (x > .51f && x < .71f) return 2;
+    return 0;
+}
+// Ready lights share a texture but are drawn on the main surface, unlike
+// the small offscreen join buttons. Require a known material, symmetric
+// screen-space quad and the exact mask before changing a sampled view.
+static int pad_light_slot(const vks_shader *fs) {
+    if (memcmp(fs->key, "d40c98b2d7edaf52", 16) || !vkt_pad_mixed() || !P.w || !P.h ||
+        S->nattr < 3 || S->attr[2].offset != 24 || S->attr[2].stream || S->stream[0].stride != 44 ||
+        !S->vbuf[0].address || S->vbuf[0].size < 4 * 44) return 0;
+    float first[2], last[2];
+    NVN_GUARDED(return 0);
+    memcpy(first, (const void *)(uintptr_t)(S->vbuf[0].address + 24), sizeof first);
+    memcpy(last, (const void *)(uintptr_t)(S->vbuf[0].address + 3 * 44 + 24), sizeof last);
+    NVN_GUARD_END();
+    float x = (first[0] + last[0]) * .5f / P.w;
+    float y = (first[1] + last[1]) * .5f / P.h;
+    if (!(y > .23f && y < .49f)) return 0;
+    if (x > .17f && x < .38f) return 1;
+    if (x > .62f && x < .83f) return 2;
     return 0;
 }
 #endif
@@ -2375,7 +2400,8 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
         // The game can reuse the same texture handle for both sides. Bypass
         // descriptor reuse only for those two draws, leaving the memo intact.
         int join_slot;
-        if (g_pad_lobby.active_w && s == 1 && tw == th && (join_slot = pad_join_slot(di, sh[s])))
+        if (s == 1 && ((g_pad_lobby.active_w && tw == th && (join_slot = pad_join_slot(di, sh[s]))) ||
+                       (sh[s]->key[0] == 'd' && (join_slot = pad_light_slot(sh[s])))))
             ds = write_set_(sh[s], s, &swrites, join_slot);
         else
 #endif

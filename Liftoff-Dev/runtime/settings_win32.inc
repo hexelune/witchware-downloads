@@ -215,7 +215,7 @@ static void settings_value(enum SettingsRow row, char* text, size_t size){
     else snprintf(text,size,"%d%%",swr_audio_volume());
     break;
   case SET_KEYBOARD: snprintf(text,size,"Игрок %d",__atomic_load_n(&g_kb_player,__ATOMIC_RELAXED)); break;
-  case SET_MOUSE: snprintf(text,size,"%s",g_mouse_mode?"Мышь и клавиши":"Клавиши I J K L"); break;
+  case SET_MOUSE: if(g_mouse_mode)snprintf(text,size,"Мышь и клавиши");else control_row(2,text,size); break;
   case SET_MOUSE_SENSITIVITY: snprintf(text,size,"%ld%%",g_mouse_sensitivity); break;
   case SET_VIBRATION: snprintf(text,size,"%s",__atomic_load_n(&g_vibration,__ATOMIC_RELAXED)?"Вкл.":"Выкл."); break;
   }
@@ -599,7 +599,7 @@ static void settings_toggle(void){
   if(!settings_window){ WARN("settings panel: window creation failed (%lu)\n",(unsigned long)GetLastError()); return; }
   settings_choice=-1;
   InterlockedExchange(&g_settings_open,1);
-  keys_held=0;
+  release_keys();
   if(g_fullscreen) ShowCursor(TRUE);
   mouse_capture();
   settings_position();

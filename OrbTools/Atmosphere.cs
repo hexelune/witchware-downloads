@@ -113,8 +113,12 @@ internal sealed partial class OrbitalsPC {
         };
         hubLaunch=Btn(playHub,"На одном ПК",0,226,222,53,Ice,()=>Run("offline"),"offline");
         Btn(playHub,"Играть по сети",234,226,222,53,PanelColor,NetworkPage,"web");
-        hubHistory=Btn(playHub,"История",0,175,254,42,Ink,ShowAdventures,"guide");
-        var saves=Btn(playHub,"Сохранения",264,175,192,42,Ink,ShowSaves,"folder");
+        hubHistory=Btn(playHub,"История",0,175,152,42,Ink,ShowAdventures,"guide");
+        var saves=Btn(playHub,"Сохранения",155,175,144,42,Ink,ShowSaves,"folder");
+        hubKeys=Btn(playHub,"Клавиши  ·  F9",303,175,153,42,Ink,ShowControlGuide,"keyboard");
+        hubKeys.Utility=true;
+        hubKeys.Font=new Font("Segoe UI Semibold",14,GraphicsUnit.Pixel);
+        tips.SetToolTip(hubKeys,"Раскладка клавиатуры и мыши для выбранной игры");
         saves.Utility=true;
         saves.Font=new Font("Segoe UI Semibold",14,GraphicsUnit.Pixel);
         tips.SetToolTip(saves,"Создать резервную копию прогресса или восстановить сохранения.");
@@ -122,7 +126,10 @@ internal sealed partial class OrbitalsPC {
         hubHistory.Font=new Font("Segoe UI Semibold",14,GraphicsUnit.Pixel);
         tips.SetToolTip(hubHistory,"История приключений, время в игре и разбор производительности");
         hubProfile=Btn(playHub,"",0,320,222,40,Ink,OpenOptions,"screen");
-        hubPad=Btn(playHub,"",234,320,222,40,Ink,delegate {OpenOptions();if(options.Visible){padTab.Checked=true;padTab.Select();}},"offline");
+        hubPad=Btn(playHub,"",234,320,222,40,Ink,delegate {
+            if(DesktopSelected()){OpenControlOptions();return;}
+            OpenOptions();if(options.Visible){padTab.Checked=true;padTab.Select();}
+        },"offline");
         hubProfile.Utility=hubPad.Utility=true;
         hubRepeat=Btn(playHub,"",0,280,AreaW,33,Ink,RepeatMode,"join");
         hubRepeat.Utility=true;
@@ -138,7 +145,7 @@ internal sealed partial class OrbitalsPC {
         hubLevels.Font=hubRepeat.Font;
         hubLevels.Utility=true;
         tips.SetToolTip(hubRepeat,"Запустить последний режим заново. Коды и адреса не сохраняются.");
-        tips.SetToolTip(hubPad,"Мёртвые зоны, вибрация и режим Xbox. Подсказки кнопок — во вкладке «Управление».");
+        tips.SetToolTip(hubPad,"Клавиатура, мышь и подсказки — в разделе «Управление». Мёртвые зоны и вибрация — в разделе «Геймпад».");
         AtelierInputChanged+=delegate{RefreshPortrait();UpdatePadLabel();};
     }
     Tab OptionTab(string text,int x,int width){
@@ -163,20 +170,28 @@ internal sealed partial class OrbitalsPC {
         hubRepeat.Width=hubLevels.Visible?292:AreaW;
         hubRepeat.Text=idx>=0?"Снова  ·  "+modeNames[idx]:"";
         string summary=AdventureSummary();
-        hubHistory.Text=adventures.Count>0?"История  ·  "+AdventureTime(adventures.Sum(e=>(long)e.Seconds)):"История приключений";
+        hubHistory.Text="История";
+        hubHistory.AccessibleName="История приключений";
+        hubKeys.Visible=selectedGame!=null && selectedGame.Input!=null;
         tips.SetToolTip(hubHistory,summary);
         hubProfile.Text=(preset.SelectedIndex==1?"Слабый ПК  ·  1080p":"Мощный ПК  ·  "+ReadSettings().Resolution+"p");
-        title.Text="Orbitals";
+        title.Text=selectedGame.Caption;
         UpdatePadLabel();
         if(portraitResult==7)portraitResult=-1;
         RefreshPortrait();
         hubLaunch.Select();
     }
+    bool DesktopSelected(){
+        return buttons.SelectedIndex==4 || (buttons.SelectedIndex<=0 && String.IsNullOrEmpty(AtelierPadBrand()));
+    }
     void UpdatePadLabel(){
         if(playHub==null)return;
         string brand=AtelierPadBrand();
         string pad=brand=="playstation"?"DualSense / PS":brand=="xbox"?"Xbox":brand=="nintendo"?"Nintendo":"Геймпад";
-        hubPad.Text=buttons.SelectedIndex<=0?pad+"  ·  Авто":PadModes[buttons.SelectedIndex];
+        bool desktop=DesktopSelected();
+        string glyph=desktop?"desktop":"offline";
+        if(hubPad.Glyph!=glyph){hubPad.Glyph=glyph;hubPad.Invalidate();}
+        hubPad.Text=buttons.SelectedIndex<=0?(desktop?"Клавиши":pad)+"  ·  Авто":PadModes[buttons.SelectedIndex];
         if(!playHub.Visible || !home.Visible || (hint.Text!="" && hint.Tag as string!=hint.Text))return;
         hint.Text=!AtelierPadActive()?"":(brand=="playstation"?"×  Выбрать     ○  Назад     ·     Options  Проверка":
              "A  Выбрать     B  Назад     ·     "+(brand=="nintendo"?"+":"Start")+"  Проверка");

@@ -99,6 +99,7 @@ public static class PadDrawing {
     }
     public static void Main(string[] args) {
         Directory.CreateDirectory(args[0]);
+        Keycaps.Export(args[0],args.Length>1);
         foreach(string side in new []{"l","r"}) {
             using(var bmp=new Bitmap(2048,1024,PixelFormat.Format32bppArgb)) {
                 using(var g=Graphics.FromImage(bmp)) {

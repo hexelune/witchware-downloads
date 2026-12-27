@@ -63,7 +63,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('level', nargs='?', choices=tuple(NAMES))
     parser.add_argument('--check', action='store_true')
-    parser.add_argument('--buttons', choices=('auto','xbox','nintendo','playstation'), default='auto')
+    parser.add_argument('--buttons', choices=('auto','xbox','nintendo','playstation','keyboard'), default='auto')
     parser.add_argument('--flicker', action='store_true')
     parser.add_argument('--presence', action='store_true')
     parser.add_argument('--profile', choices=('smooth','light'), default='smooth')

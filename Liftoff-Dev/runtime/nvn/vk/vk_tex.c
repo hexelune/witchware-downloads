@@ -307,7 +307,11 @@ static vkt_image *image_create_(const tex_t *t, int cls, int no_bc1) {
 // each upload and leave the guest's data, default image and material UVs alone.
 extern int orbitals_lobby_layout(int slot);  // 0 Nintendo, 1 Xbox, 2 PlayStation
 typedef struct { vkt_image *image; int tried; } pad_art;
-static pad_art g_pad_art[2][2], g_join_art[3];  // controller [slot][layout - 1], join prompt [layout]
+extern unsigned win_desktop_visuals(void);
+static unsigned g_key_state;
+// desktop.bgra uses 112 key tiles and two 512x256 strips for the ready light.
+static pad_art g_key_art[112], g_key_light[2];
+static pad_art g_pad_art[2][3], g_join_art[3];  // controller [slot][layout - 1], join prompt [layout]
 static int g_pad_layout[2];
 
 // FNV-1a over little-endian 64-bit words.
@@ -318,6 +322,87 @@ static uint64_t pad_hash(const uint8_t *bytes, size_t size) {
         hash = (hash ^ word) * 1099511628211ull;
     }
     return hash;
+}
+
+// Local keyboard atlas. Identify only immutable 128px UI artwork, once
+// on upload. Leave the guest texture intact for device changes, reloads
+// and future/unknown artwork. The atlas contains only our own keycaps.
+static uint8_t desktop_key(uint64_t image) {
+    switch (image) {
+    case 0x88762702ba22db27ull: return 14; // T_S_DPad_Down
+    case 0x5c886cf050d63c07ull: return 11; // T_S_DPad_Left
+    case 0x639bfc43398f9a34ull: return 13; // T_S_DPad_Right
+    case 0x6ee7a68ae967fd0full: return 12; // T_S_DPad_Top
+    case 0xc273dde4a48368c6ull: return  5; // T_S_L
+    case 0xd99f80142122d3b0ull: return  9; // T_S_Plus
+    case 0x93afb362f46de7d7ull: return  6; // T_S_R
+    case 0xff60aeafdb8bd9c5ull: return 10; // T_S_Square
+    case 0xb31f8e939ee7a82bull: return  7; // T_S_Zl
+    case 0x929e119c38e274e2ull: return  8; // T_S_Zr
+    case 0xe2d2db7419749ff3ull: return  1; // T_P5_Circle
+    case 0xd8b8cde2cabe336bull: return  2; // T_P5_Cross
+    case 0x24406b63c1aaa915ull: return 14; // T_P5_DPad_Down
+    case 0xde07232a58d51013ull: return 11; // T_P5_DPad_Left
+    case 0xc0c53a1ee5a0c2b4ull: return 13; // T_P5_DPad_Right
+    case 0x90eec8c95415ada9ull: return 12; // T_P5_DPad_Up
+    case 0x186f227a2d3b56baull: return  5; // T_P5_L1
+    case 0x6f23af203e291ecdull: return  7; // T_P5_L2
+    case 0x12b2f4f7d3a1990aull: return 15; // T_P5_L3_2D
+    case 0x2b25e3d9d1202082ull: return 21; // T_P5_L3_Down
+    case 0xe2dd293026e88464ull: return 18; // T_P5_L3_Left
+    case 0x27f0a83f827d5ba3ull: return 22; // T_P5_L3_Pressed
+    case 0x07299118a10cc6fbull: return 20; // T_P5_L3_Right
+    case 0x9a0d913d85d85007ull: return 19; // T_P5_L3_Up
+    case 0x785591538c93cf58ull: return 16; // T_P5_L3_X
+    case 0x25b130389c287cd2ull: return 17; // T_P5_L3_Y
+    case 0x1f0561e6e98d06f3ull: return  9; // T_P5_Options
+    case 0x0bfd2232d47b932eull: return  6; // T_P5_R1
+    case 0x8ed74598b2b1274eull: return  8; // T_P5_R2
+    case 0xee781b3f449de312ull: return 24; // T_P5_R3_2D
+    case 0x26a12235efd96effull: return 23; // T_P5_R3_Pressed
+    case 0x337cdd6933d0b948ull: return 25; // T_P5_R3_X
+    case 0x03f4c2185b6c2c3eull: return 26; // T_P5_R3_Y
+    case 0xf75dc4b0c78aaea7ull: return 10; // T_P5_Share
+    case 0x4933c76c97be0b1eull: return  4; // T_P5_Square
+    case 0x13defcfa0157a50eull: return  3; // T_P5_Triangle
+    case 0x4372ab76b0079f9dull: return  2; // T_X_A_Color / T_X_A_White
+    case 0x96422e649e0da76aull: return  1; // T_X_B_White
+    case 0xb4af9cd72538047eull: return 14; // T_X_Dpad_Down
+    case 0xe58ca91efbfdf661ull: return 11; // T_X_Dpad_Left
+    case 0x22125515cf324c94ull: return 13; // T_X_Dpad_Right
+    case 0xf04acdf4e2892d0cull: return 12; // T_X_Dpad_Up
+    case 0xc235baacb0c7fa2aull: return  5; // T_X_LB
+    case 0xfc62e8e80c0a28b5ull: return  7; // T_X_LT
+    case 0xc06a25b19e97a952ull: return 15; // T_X_L_2D
+    case 0x833a71d3ea64fbdfull: return 22; // T_X_L_Click
+    case 0x9b0f652d55d9e2aeull: return 21; // T_X_L_Down
+    case 0xa986799d5f512cffull: return 18; // T_X_L_Left
+    case 0x9b7a5d9183a108c3ull: return 20; // T_X_L_Right
+    case 0xa8fd36af36215638ull: return 19; // T_X_L_Up
+    case 0x12ef1f6a3f0c2a2full: return 16; // T_X_L_X
+    case 0xce8a09d434d6ef0dull: return 17; // T_X_L_Y
+    case 0xf2f23c9a47ebdfcdull: return  9; // T_X_Options
+    case 0xccb366f4d1ea4436ull: return  6; // T_X_RB
+    case 0x538c215f9e475f89ull: return  8; // T_X_RT
+    case 0x39a8aa8833f5e232ull: return 24; // T_X_R_2D
+    case 0xb1136e2c104dae05ull: return 23; // T_X_R_Click
+    case 0xf14fb40226e8ed05ull: return 25; // T_X_R_X
+    case 0x1a864f877b57cb16ull: return 26; // T_X_R_Y
+    case 0x7f5c33ba7674654full: return 10; // T_X_Share
+    case 0xe3297a6338009d9full: return  4; // T_X_X_White
+    case 0xe3c95bb56bfea4b0ull: return  3; // T_X_Y_White
+    default: return 0;
+    }
+}
+static void desktop_identify(vkt_image *im, const uint8_t *lin, size_t size) {
+    uint8_t icon = 0;
+    if (lin && size == 128 * 128 * 4 && im->levels == 1 && im->layers == 1 &&
+        im->vtype == VK_IMAGE_VIEW_TYPE_2D && im->d.format == NVN_FORMAT_BGRA8_SRGB)
+        icon = desktop_key(pad_hash(lin, size));
+    if (im->key_icon != icon) {
+        im->key_icon = icon;
+        InterlockedIncrement(&g_vkt_reg_gen);
+    }
 }
 
 static void pad_identify(vkt_image *im, const uint8_t *lin, size_t size) {
@@ -337,7 +422,34 @@ static void pad_identify(vkt_image *im, const uint8_t *lin, size_t size) {
 
 // The replacement is an independent, immutable sampled image. Its first use
 // uploads through the submission's ordinary staging buffer, before the draws.
-static vkt_image *pad_load(int slot, int layout, int join, VkCommandBuffer cb) {
+/* The selected profile can use any supported keys, including arrows,
+   for either stick. Compose a cluster once on demand, cache the result
+   and never search or rasterize fonts on the frame path. */
+extern unsigned win_desktop_key(unsigned icon, int mouse);
+extern unsigned win_desktop_axis(int right,int axis);
+static int cluster_read(FILE *f, unsigned key, uint8_t *pixels) {
+    unsigned group = (key - 91) % 3, right = key >= 94;
+    const unsigned n = group ? 2 : 4;
+    static const unsigned index[3][4] = {{1,0,3,2}, {0,2}, {1,3}};
+    uint32_t *temp = malloc(65536);
+    if (!temp) return 0;
+    memset(pixels, 0, 65536);
+    for (unsigned j = 0; j < n; j++) {
+        unsigned vk = win_desktop_axis(right, index[group][j]);
+        if (!vk || vk > 90 || fseek(f, 4194304 + (long)(vk - 1) * 65536, SEEK_SET) ||
+            fread(temp, 1, 65536, f) != 65536) { free(temp); return 0; }
+        unsigned w = group ? 62 : 42;
+        unsigned x0 = !group ? (j ? (j-1)*42+1 : 43) : (group==1 ? j*62+2 : 33);
+        unsigned y0 = !group ? (j ? 64 : 22) : (group==2 ? j*62+2 : 33);
+        for (unsigned y = 0; y < w; y++) for (unsigned x = 0; x < w; x++)
+            ((uint32_t*)pixels)[(y0+y)*128 + x0+x] =
+                temp[((y*128+64)/w)*128 + (x*128+64)/w];
+    }
+    free(temp);
+    return 1;
+}
+
+static vkt_image *pad_load(int slot, int layout, int join, unsigned key, VkCommandBuffer cb) {
     static const wchar_t *const names[2][2] = {
         {L"pad_art\\xbox_l.bgra", L"pad_art\\playstation_l.bgra"},
         {L"pad_art\\xbox_r.bgra", L"pad_art\\playstation_r.bgra"}
@@ -347,25 +459,44 @@ static vkt_image *pad_load(int slot, int layout, int join, VkCommandBuffer cb) {
     DWORD len = GetModuleFileNameW(NULL, path, ARRAYSIZE(path));
     if (!len || len >= ARRAYSIZE(path)) return NULL;
     wchar_t *file = wcsrchr(path, L'\\');
-    const wchar_t *name = join ? buttons[layout] : names[slot][layout - 1];
+    int light = layout == 4;
+    int desktop = key || layout == 3 || light;
+    const wchar_t *name = desktop ? L"pad_art\\desktop.bgra" : join ? buttons[layout] : names[slot][layout - 1];
     if (!file || (size_t)(file + 1 - path) + wcslen(name) >= ARRAYSIZE(path)) return NULL;
     wcscpy(file + 1, name);
     FILE *f = _wfopen(path, L"rb");
     if (!f) return NULL;
     long bytes = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
-    if ((join ? bytes != 128 * 128 * 4 : bytes != 1024 * 512 * 4 && bytes != 2048 * 1024 * 4) || fseek(f, 0, SEEK_SET)) {
+    long offset = 0;
+    if (desktop) {
+        // Two 1024x512 lobby flipbooks, 112 physical VK tiles and the two masks.
+        if (bytes != 12 * 1024 * 1024 || key > ARRAYSIZE(g_key_art) || (unsigned)slot >= 2) { fclose(f); return NULL; }
+        bytes = key ? 65536 : 2097152;
+        offset = light ? 11 * 1024 * 1024 + slot * 524288 :
+                 key ? 4194304 + (long)(key - 1) * 65536 : slot * 2097152;
+    }
+    if ((join ? bytes != 128 * 128 * 4 : bytes != 1024 * 512 * 4 && bytes != 2048 * 1024 * 4) || fseek(f, offset, SEEK_SET)) {
         fclose(f); return NULL;
     }
     VkBuffer sb; VkDeviceSize so;
     uint8_t *pixels = vkm_staging((size_t)bytes, 16, &sb, &so);
-    int ok = pixels && fread(pixels, 1, (size_t)bytes, f) == (size_t)bytes;
+    int ok;
+    if (light) {
+        // Four gamepad families use the same keyboard. Expand once during upload.
+        // Never read from the mapped transfer buffer or modify the game's image.
+        uint8_t *strip = pixels ? malloc(524288) : NULL;
+        ok = strip && fread(strip, 1, 524288, f) == 524288;
+        if (ok) for (int row = 0; row < 4; row++) memcpy(pixels + row * 524288, strip, 524288);
+        free(strip);
+    } else ok = pixels && (key >= 91 && key <= 96 ? cluster_read(f, key, pixels)
+        : fread(pixels, 1, (size_t)bytes, f) == (size_t)bytes);
     fclose(f);
     if (!ok) return NULL;
     tex_t source = {0};
     source.d.target = NVN_TEXTURE_TARGET_2D;
     source.d.format = NVN_FORMAT_BGRA8_SRGB;
-    source.d.width = join ? 128 : bytes == 1024 * 512 * 4 ? 1024 : 2048;
-    source.d.height = join ? 128 : source.d.width / 2;
+    source.d.width = light ? 512 : join ? 128 : bytes == 1024 * 512 * 4 ? 1024 : 2048;
+    source.d.height = light ? 1024 : join ? 128 : source.d.width / 2;
     source.d.depth = source.d.levels = 1;
     AcquireSRWLockExclusive(&g_lk);
     vkt_image *im = image_create(&source, VKT_STORAGE);
@@ -379,24 +510,59 @@ static vkt_image *pad_load(int slot, int layout, int join, VkCommandBuffer cb) {
     vk_image_barrier(cb, im->img, im->aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, im->rest,
                      VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_READ_BIT);
     im->content = 1;
-    VKLOG("pad art: loaded slot %d layout %d %ux%u", slot, layout, im->w, im->h);
+    if (key) VKLOG("desktop art: loaded key %u", key);
+    else VKLOG("pad art: loaded slot %d layout %d %ux%u", slot, layout, im->w, im->h);
     return im;
 }
 
+static vkt_image *key_art_for(vkt_image *original, unsigned icon) {
+    unsigned key = win_desktop_key(icon, !!(g_key_state & 8));
+    if (!key || key > ARRAYSIZE(g_key_art)) return original;
+    pad_art *art = &g_key_art[key-1];
+    if (!art->tried) {
+        VkCommandBuffer cb = vks_upload_cb();
+        if (!cb) return original;
+        art->image = pad_load(0, 3, 1, key, cb);
+        art->tried = 1;
+    }
+    return art->image ? art->image : original;
+}
+
+vkt_image *vkt_desktop_image(vkt_image *original) {
+    if (!(g_key_state & 4)) return original;
+    unsigned key = original->key_icon;
+    // The Switch and Xbox share the four letter images, in opposite positions.
+    if ((g_key_state & 16) && key >= 1 && key <= 4) key = ((key-1) ^ 1) + 1;
+    return key_art_for(original, key);
+}
 static vkt_image *pad_art_for(vkt_image *original, int slot, int join) {
     if ((unsigned)slot >= 2) return original;
     int layout = g_pad_layout[slot];
-    if (layout < (join ? 0 : 1) || layout > 2) return original;
+    if (layout < (join ? 0 : 1) || layout > 3) return original;
+    if (join && layout == 3) return key_art_for(original, 1);
     pad_art *art = join ? &g_join_art[layout] : &g_pad_art[slot][layout - 1];
     if (!art->tried) {
         VkCommandBuffer cb = vks_upload_cb();
         if (!cb) return original;
-        art->image = pad_load(slot, layout, join, cb);
+        art->image = pad_load(slot, layout, join, 0, cb);
         art->tried = 1;
         if (!art->image)
             VKLOG("pad art: %sslot %d layout %d unavailable, using original", join ? "join " : "", slot, layout);
     }
     return art->image ? art->image : original;
+}
+
+vkt_image *vkt_desktop_glow(vkt_image *original, int slot) {
+    if ((unsigned)slot >= 2 || !original->pad_glow || g_pad_layout[slot] != 3 ||
+        !g_pad_art[slot][2].image) return original;
+    pad_art *light = &g_key_light[slot];
+    if (!light->tried) {
+        VkCommandBuffer cb = vks_upload_cb();
+        if (!cb) return original;
+        light->image = pad_load(slot, 4, 0, 0, cb);
+        light->tried = 1;
+    }
+    return light->image ? light->image : original;
 }
 
 vkt_image *vkt_pad_draw_image(vkt_image *original) {
@@ -518,7 +684,9 @@ static int64_t upload_levels(vkt_image *im, const tex_t *t, VkCommandBuffer cb, 
             if (g_tex_direct && k == 0 && !is3d && s.depth == 1 && s.order == S2TEX_SWITCH2 &&
                 fi->conv == VKF_COPY && im->aspect == VK_IMAGE_ASPECT_COLOR_BIT &&
                 fi->vbpb == s.bytes_per_block && lsize >= 16384 && !(lrow & 63) &&
-                !(im->w == 1024 && im->h == 512)) {
+                !(im->w == 1024 && im->h == 512) &&
+                !(im->w == 512 && im->h == 1024 && im->levels == 1 && im->layers == 1 && im->d.format == NVN_FORMAT_BGRA8_SRGB) &&
+                !(im->w == 128 && im->h == 128 && im->d.format == NVN_FORMAT_BGRA8_SRGB)) {
                 VkBuffer sb; VkDeviceSize so;
                 uint64_t when = now_ns();
                 uint8_t *dst = vkm_staging(lsize, fi->vbpb >= 4 ? fi->vbpb : 4, &sb, &so);
@@ -557,6 +725,14 @@ static int64_t upload_levels(vkt_image *im, const tex_t *t, VkCommandBuffer cb, 
 #ifdef _WIN32
             if (!dl && !layer && im->w == 1024 && im->h == 512)
                 pad_identify(im, rc ? NULL : lin, lsize);
+            if (!dl && !layer && im->w == 512 && im->h == 1024) {
+                uint8_t light = !rc && lin && lsize == 2097152 && im->levels == 1 && im->layers == 1 &&
+                    im->vtype == VK_IMAGE_VIEW_TYPE_2D && im->d.format == NVN_FORMAT_BGRA8_SRGB &&
+                    pad_hash(lin, lsize) == 0x90ca3008b3ee2325ull;
+                if (light != im->pad_glow) { im->pad_glow = light; InterlockedIncrement(&g_vkt_reg_gen); }
+            }
+            if (!dl && !layer && im->w == 128 && im->h == 128)
+                desktop_identify(im, rc ? NULL : lin, lsize);
 #endif
             if (rc) { static int n; if (n++ < 8) VKRED("texture %ux%u format %s: level %u layer %u storage could not be read (%d)", im->w, im->h, fi->name, level, layer, rc); free(lin); continue; }
             // what goes to the staging buffer, and how Vulkan reads it
@@ -1281,8 +1457,15 @@ void vkt_in_submission(void) {
 #ifdef _WIN32
     // Take one snapshot for the whole submission. Existing descriptor sets
     // remain valid for in-flight work, subsequent draws pick up the new view.
+    unsigned desktop = win_desktop_visuals();
+    if ((desktop & 4) && orbitals_lobby_layout(-1) == 0) desktop |= 16;
+    if (g_key_state != desktop) {
+        g_key_state = desktop;
+        InterlockedIncrement(&g_vkt_reg_gen);
+        VKLOG("desktop art: presentation %u", desktop);
+    }
     for (int slot = 0; slot < 2; slot++) {
-        int layout = orbitals_lobby_layout(slot);
+        int layout = (desktop & (1u << slot)) ? 3 : orbitals_lobby_layout(slot);
         if (layout != g_pad_layout[slot]) {
             g_pad_layout[slot] = layout;
             InterlockedIncrement(&g_vkt_reg_gen);
@@ -1378,7 +1561,12 @@ void vkt_shutdown(void) {
     AcquireSRWLockExclusive(&g_lk);
     free(g_tex_check); g_tex_check = NULL;
 #ifdef _WIN32
-    for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++)
+    for (unsigned i = 0; i < ARRAYSIZE(g_key_art); i++) if (g_key_art[i].image) image_free(g_key_art[i].image);
+    for (unsigned i = 0; i < ARRAYSIZE(g_key_light); i++) if (g_key_light[i].image) image_free(g_key_light[i].image);
+    memset(g_key_light, 0, sizeof g_key_light);
+    memset(g_key_art, 0, sizeof g_key_art);
+    g_key_state = 0;
+    for (int i = 0; i < 2; i++) for (int j = 0; j < 3; j++)
         if (g_pad_art[i][j].image) image_free(g_pad_art[i][j].image);
     for (int i = 0; i < 3; i++) if (g_join_art[i].image) image_free(g_join_art[i].image);
     memset(g_pad_art, 0, sizeof g_pad_art);

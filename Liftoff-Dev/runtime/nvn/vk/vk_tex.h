@@ -37,6 +37,8 @@ typedef struct vkt_image {
     uint32_t trim;                       // levels of the game's texture left out at the top (w, h, levels here are the image's): 4 GB of video memory
     struct tex_async *as;                // levels being transcoded on the workers
     uint8_t bc1, bc1_bad, opaque;        // bc1: an opaque ASTC texture kept as BC1 (half of BC3, the same colours); bc1_bad: a level that was not opaque after all; opaque: every level seen so far was
+    uint8_t pad_glow;                    // verified lobby highlight, shared by both seats
+    uint8_t key_icon;                    // verified input icon or 0
     uint8_t pad_slot;                    // 0 normally, 1 or 2 for a verified Orbitals lobby controller flipbook
 } vkt_image;
 
@@ -59,6 +61,8 @@ vkt_image *vkt_resolve(const tex_t *t);
 #ifdef _WIN32
 vkt_image *vkt_pad_draw_image(vkt_image *original);   // sampled views only, on the replay thread
 int vkt_pad_mixed(void);
+vkt_image *vkt_desktop_image(vkt_image *source);
+vkt_image *vkt_desktop_glow(vkt_image *original, int slot);
 vkt_image *vkt_pad_join_image(vkt_image *original, int slot);
 #endif
 VkImageView vkt_view(vkt_image *im, const view_t *v, int set_swz, uint16_t swz);   // NULL view = the default; fallbacks apply (vkf_view_format)

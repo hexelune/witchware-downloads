@@ -20,6 +20,7 @@ static LONG g_requested_outer_w, g_requested_outer_h;
 
 static int g_seconds=0; static char g_shot[1024]; static u64 g_start; static volatile int g_shot_req;
 static char g_script[8192];
+static int desktop_policy=1, desktop_online;
 static int g_kb_player=1;   /* keyboard_player: who the keyboard and the mouse drive */
 static char g_script2[8192];
 /* script_file: test inputs in steps, written by a harness that watches the game (tools/visual_suite/stepper.py): the file holds a step name,
@@ -47,6 +48,91 @@ static void mouse_capture(void){
 
 extern int g_opt_fps;
 
+/* Per-game desktop bindings. One primary VK for each of the 16 digital
+   controls and 8 stick directions, optional Confirm/Back shortcuts, then
+   five independent mouse buttons (1-based button index, zero = unassigned).
+   A malformed profile is discarded as a unit. No hooks or OS-wide hotkeys. */
+static const unsigned char default_bindings[31]={
+  'E',VK_SPACE,'F',VK_CONTROL,VK_SHIFT,'C','Q','R','1','3',VK_ESCAPE,VK_TAB,
+  VK_LEFT,VK_UP,VK_RIGHT,VK_DOWN,'A','W','D','S','J','I','L','K',VK_RETURN,VK_BACK,10,9,0,0,0
+};
+static unsigned char bindings[31];
+static u64 vk_actions[256];
+static unsigned char pressed_key[256];
+static int supported_binding(int v){
+  return (v>='A'&&v<='Z')||(v>='0'&&v<='9')||(v>=VK_LEFT&&v<=VK_DOWN)||
+         v==VK_RETURN||v==VK_BACK||v==VK_ESCAPE||v==VK_SPACE||v==VK_TAB||v==VK_CONTROL||v==VK_SHIFT;
+}
+static void load_bindings(const char* config){
+  unsigned char custom[31]={0},seen[256]={0},mouse[17]={0};
+  int ok=config && *config;
+  for(int i=0;ok && i<31;i++){
+    int v=0;
+    const char* first=config;
+    while(*config>='0' && *config<='9'){
+      v=v*10+(*config++-'0');
+      if(v>255 || config-first>3){ok=0;break;}
+    }
+    if(!ok || first==config || (i<30 ? *config!=',' : *config!=0)){ok=0;break;}
+    if(i<30)config++;
+    if(i<26){
+      if(!(i>=24 && v==0) && (!supported_binding(v)||seen[v])){ok=0;break;}
+      seen[v]=1;
+    }else{
+      if(v>16 || (v && mouse[v])){ok=0;break;}
+      mouse[v]=1;
+    }
+    custom[i]=(unsigned char)v;
+  }
+  memcpy(bindings,ok?custom:default_bindings,sizeof bindings);
+  memset(vk_actions,0,sizeof vk_actions);
+  for(unsigned i=0;i<26;i++) if(bindings[i]){
+    unsigned bit=i<16?i:i<24?i+24:i-24;
+    vk_actions[bindings[i]]=1ull<<bit;
+  }
+}
+static u64 keymap(WPARAM k){ return k<256?vk_actions[k]:0; }
+static void update_key(WPARAM key,int down){
+  u64 bit=keymap(key);
+  if(!bit)return;
+  pressed_key[key]=!!down;
+  if(down){keys_held|=bit;return;}
+  if(bit==1 || bit==2){
+    unsigned index=bit==1?0:1;
+    if(pressed_key[bindings[index]] || pressed_key[bindings[24+index]])return;
+  }
+  keys_held&=~bit;
+}
+static void release_keys(void){
+  memset(pressed_key,0,sizeof pressed_key);
+  keys_held=0;
+}
+static void raw_mouse_buttons(USHORT state){
+  /* RAWMOUSE uses successive DOWN/UP pairs in L, R, middle, X1, X2 order. */
+  for(int i=0;i<5 && state;i++,state>>=2){
+    unsigned button=bindings[26+i];
+    if(!button)continue;
+    LONG mask=1L<<(button-1);
+    if(state&1)InterlockedOr(&g_mouse_buttons,mask);
+    if(state&2)InterlockedAnd(&g_mouse_buttons,~mask);
+  }
+}
+/* 1..90 are literal virtual keys, 91..96 are the two stick clusters,
+   97..99 mouse directions. The selected character never changes the map. */
+unsigned win_desktop_key(unsigned icon,int mouse){
+  static const unsigned char buttons[]={0,0,1,2,3,6,7,8,9,10,11,12,13,14,15,0,0,0,16,17,18,19,4,5};
+  static const unsigned char clicks[]={VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2};
+  if(icon>=15 && icon<=17)return 91+icon-15;
+  if(icon>=24 && icon<=26)return (mouse?97:94)+icon-24;
+  if(!icon || icon>=sizeof buttons)return 0;
+  unsigned index=buttons[icon];
+  if(mouse && index<16) for(int i=0;i<5;i++) if(bindings[26+i]==index+1)return clicks[i];
+  return bindings[index];
+}
+unsigned win_desktop_axis(int right,int axis){
+  return (unsigned)axis<4?bindings[16+4*!!right+axis]:0;
+}
+
 static int g_ls_mode=0; static char g_ls_path[1024];
 
 void backend_ini(const char* k, const char* v){
@@ -56,6 +142,8 @@ void backend_ini(const char* k, const char* v){
   else if(!strcmp(k,"seconds")) g_seconds=atoi(v);
   else if(!strcmp(k,"shot")) strncpy(g_shot,v,1023);
   else if(!strcmp(k,"audio_slowdown")) g_opt_audio_slowdown=atoi(v)!=0;
+  else if(!strcmp(k,"desktop_icons")) desktop_policy=!strcmp(v,"keyboard")?2:!strcmp(v,"auto")?1:0;
+  else if(!strcmp(k,"desktop_keys")) load_bindings(v);
   else if(!strcmp(k,"mouse_right_stick")) g_mouse_mode=atoi(v)!=0;
   else if(!strcmp(k,"mouse_sensitivity")) g_mouse_sensitivity=mouse_sensitivity_percent(v);
   else if(!strcmp(k,"mouse_invert")) g_mouse_invert=atoi(v)&3;
@@ -155,17 +243,30 @@ enum { CW_GAME_ROWS=4, CW_SCENE_ROW=4 };
 static const int cw_scene_heights[]={0,540,720,900,1080};
 static int cw_rows(void){ return CW_GAME_ROWS+orbitals_scene_available(); }
 static const char* inversion_names[]={"Normal", "Left / right inverted", "Up / down inverted", "Both inverted"};
-static const char* const cw_keys[][2]={
-  {"D-Pad","Arrows"}, {"Left stick","W A S D"}, {"Right stick","I J K L (or the mouse)"}, {"A  B  X  Y","X/Space  Z  C  V"},
-  {"L  R  ZL  ZR","Q  E  1  3"}, {"+  -","Enter  Backspace"}, {"Controller","SDL3 or XInput gamepads"}};
+static const char* const cw_keys[]={"D-Pad","Left stick","Right stick","A  B  X  Y","L  R  ZL  ZR","+  -","L3  R3"};
+static void key_caption(char* dst,size_t space,unsigned v){
+  const char* s=v==VK_TAB?"Tab":v==VK_BACK?"Back":v==VK_CONTROL?"Ctrl":v==VK_SHIFT?"Shift":
+    v==VK_RETURN?"Enter":v==VK_SPACE?"Space":v==VK_ESCAPE?"Esc":v==VK_LEFT?"Left":v==VK_UP?"Up":
+    v==VK_RIGHT?"Right":v==VK_DOWN?"Down":NULL;
+  if(s)snprintf(dst,space,"%s",s);else snprintf(dst,space,"%c",v);
+}
+static void control_row(int row,char* dst,size_t cap){
+  static const int order[][4]={{12,13,14,15},{17,16,19,18},{21,20,23,22},{0,1,2,3},{6,7,8,9},{10,11},{4,5}};
+  dst[0]=0;
+  for(int j=0;j<(row<5?4:2);j++){
+    char label[10]; key_caption(label,sizeof label,bindings[order[row][j]]);
+    size_t n=strlen(dst);
+    if(n<cap)snprintf(dst+n,cap-n,"%s%s",j?"  ":"",label);
+  }
+}
 static const char* const cw_fkeys[][2]={
-  {"F1","This page"}, {"F3","Screenshot"}, {"F4","FPS limit on/off"}, {"F5","Diagnostic trace"},
+  {"F1","This page"}, {"F3","Screenshot"}, {"F4","FPS limit on/off"}, {"F2","Capture / release mouse"},
   {"F7","Record video"}, {"F8","Full resolution capture"}, {"F11","Fullscreen"}, {"Alt+F4","Quit the game"}};
 static int cw_sel;
 static HFONT cw_font(int px, int weight){ return CreateFontA(-px,0,0,0,weight,0,0,0,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,"Segoe UI"); }
 static void cw_value(int i, char* o, size_t n){
   switch(i){
-    case 0: snprintf(o,n,"%s",g_mouse_mode?"Mouse":"I J K L keys"); break;
+    case 0: if(g_mouse_mode) snprintf(o,n,"Mouse");else control_row(2,o,n); break;
     case 1: snprintf(o,n,"%s",inversion_names[g_mouse_invert&3]); break;
     case 2: snprintf(o,n,"%s%ld%%%s",g_mouse_sensitivity>10?"<  ":"",g_mouse_sensitivity,g_mouse_sensitivity<500?"  >":""); break;
     case CW_SCENE_ROW: {
@@ -219,7 +320,8 @@ static void cw_paint(HWND h){
   int ky=CW_LIST_Y+rows*CW_ROW+18;
   cw_text(dc,fs,"KEYBOARD",64,ky,300,24,DT_LEFT,dim); cw_text(dc,fs,"KEYS",410,ky,300,24,DT_LEFT,dim);
   for(int i=0;i<7;i++){ int y=ky+24+i*26;
-    cw_text(dc,fs,cw_keys[i][0],64,y,120,28,DT_LEFT,text); cw_text(dc,fs,cw_keys[i][1],170,y,220,28,DT_LEFT,accent); }
+    char caption[64]; control_row(i,caption,sizeof caption);
+    cw_text(dc,fs,cw_keys[i],64,y,106,28,DT_LEFT,text); cw_text(dc,fs,caption,170,y,222,28,DT_LEFT,accent); }
   for(int i=0;i<8;i++){ int y=ky+24+i*26;
     cw_text(dc,fs,cw_fkeys[i][0],410,y,50,28,DT_LEFT,accent); cw_text(dc,fs,cw_fkeys[i][1],460,y,260,28,DT_LEFT,text); }
   cw_rect(dc,30,CW_H-60,CW_W-60,1,text);
@@ -252,7 +354,7 @@ static LRESULT CALLBACK controls_proc(HWND h,UINT m,WPARAM w,LPARAM l){
     case WM_CLOSE: DestroyWindow(h); return 0; }
   return DefWindowProcA(h,m,w,l); }
 static void show_controls(void){
-  int fs=g_fullscreen; g_controls_open=1; keys_held=0; mouse_capture(); if(fs) set_fullscreen(0);
+  int fs=g_fullscreen; g_controls_open=1; release_keys(); mouse_capture(); if(fs) set_fullscreen(0);
   HINSTANCE hi=GetModuleHandle(NULL); WNDCLASSA wc={0}; wc.lpfnWndProc=controls_proc; wc.hInstance=hi;
   wc.hCursor=LoadCursor(NULL,IDC_ARROW); wc.hbrBackground=NULL; wc.lpszClassName="SwitchRecompControls"; RegisterClassA(&wc);
   RECT parent; GetWindowRect(g_hwnd,&parent); RECT r={0,0,CW_W,CW_H}; AdjustWindowRect(&r,WS_CAPTION|WS_SYSMENU,FALSE);
@@ -260,18 +362,8 @@ static void show_controls(void){
   HWND h=CreateWindowA(wc.lpszClassName,"SwitchRecomp - Controls",WS_CAPTION|WS_SYSMENU,x,y,ww,wh,g_hwnd,NULL,hi,NULL);
   EnableWindow(g_hwnd,FALSE); ShowWindow(h,SW_SHOW); SetFocus(h);
   MSG msg; while(IsWindow(h) && GetMessageA(&msg,NULL,0,0)>0){ TranslateMessage(&msg); DispatchMessageA(&msg); }
-  EnableWindow(g_hwnd,TRUE); SetForegroundWindow(g_hwnd); if(fs) set_fullscreen(1); g_controls_open=0; keys_held=0; mouse_capture();
+  EnableWindow(g_hwnd,TRUE); SetForegroundWindow(g_hwnd); if(fs) set_fullscreen(1); g_controls_open=0; release_keys(); mouse_capture();
 }
-static u64 keymap(WPARAM k){
-  switch(k){ case 'X': case VK_SPACE: return 1ull<<0; case 'Z': return 1ull<<1; case 'C': return 1ull<<2; case 'V': return 1ull<<3;
-    case 'Q': return 1ull<<6; case 'E': return 1ull<<7; case '1': return 1ull<<8; case '3': return 1ull<<9;
-    case VK_RETURN: return 1ull<<10; case VK_BACK: return 1ull<<11;
-    case VK_LEFT: return 1ull<<12; case VK_UP: return 1ull<<13; case VK_RIGHT: return 1ull<<14; case VK_DOWN: return 1ull<<15;
-    /* stick keys, turned into axes later */
-    case 'A': return 1ull<<40; case 'W': return 1ull<<41; case 'D': return 1ull<<42; case 'S': return 1ull<<43;
-    case 'J': return 1ull<<44; case 'I': return 1ull<<45; case 'L': return 1ull<<46; case 'K': return 1ull<<47; }
-  return 0; }
-
 #include "settings_win32.inc"
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l){
@@ -328,20 +420,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l){
       if(f){ g_log_redirect=f; kernel_dump_threads(); g_log_redirect=NULL; fclose(f); }
       kernel_dump_threads(); gpu_gl_dump_rts(); return 0; }
     if(w==VK_F4){ g_opt_fps= g_opt_fps==0? 1 : 0; char t[64]; snprintf(t,sizeof t,"FPS limit: %s",g_opt_fps==0? "unlimited" : "60"); SetWindowTextA(h,t); { extern void ini_set(const char*, const char*); char v[8]; snprintf(v,sizeof v,"%d",g_opt_fps); ini_set("fps_limit",v); } return 0; }
-    keys_held|=keymap(w); return 0;
-  case WM_SYSKEYUP: case WM_KEYUP: keys_held&=~keymap(w); return 0;
-  case WM_KILLFOCUS: keys_held=0; if(!g_portrait_window) ClipCursor(NULL); InterlockedExchange(&g_mouse_dx,0); InterlockedExchange(&g_mouse_dy,0); InterlockedExchange(&g_mouse_buttons,0); return 0;
+    update_key(w,1); return 0;
+  case WM_SYSKEYUP: case WM_KEYUP: update_key(w,0); return 0;
+  case WM_KILLFOCUS: release_keys(); if(!g_portrait_window) ClipCursor(NULL); InterlockedExchange(&g_mouse_dx,0); InterlockedExchange(&g_mouse_dy,0); InterlockedExchange(&g_mouse_buttons,0); return 0;
   case WM_INPUT: {
     RAWINPUT raw; UINT size=sizeof raw;
     if(g_mouse_mode && !g_controls_open && !settings_open() && GetForegroundWindow()==h && GetRawInputData((HRAWINPUT)l,RID_INPUT,&raw,&size,sizeof(RAWINPUTHEADER))==sizeof raw && raw.header.dwType==RIM_TYPEMOUSE){
       if(!(raw.data.mouse.usFlags&MOUSE_MOVE_ABSOLUTE)){
         InterlockedExchangeAdd(&g_mouse_dx,raw.data.mouse.lLastX); InterlockedExchangeAdd(&g_mouse_dy,raw.data.mouse.lLastY);
       }
-      USHORT buttons=raw.data.mouse.usButtonFlags;
-      if(buttons&RI_MOUSE_LEFT_BUTTON_DOWN) InterlockedOr(&g_mouse_buttons,1<<9);
-      if(buttons&RI_MOUSE_RIGHT_BUTTON_DOWN) InterlockedOr(&g_mouse_buttons,1<<8);
-      if(buttons&RI_MOUSE_LEFT_BUTTON_UP) InterlockedAnd(&g_mouse_buttons,~(1<<9));
-      if(buttons&RI_MOUSE_RIGHT_BUTTON_UP) InterlockedAnd(&g_mouse_buttons,~(1<<8));
+      raw_mouse_buttons(raw.data.mouse.usButtonFlags);
     }break;
   }
   case WM_APP+8: { char t[300]; if(w) snprintf(t,sizeof t,"%s  |  RECORDING (F7 to stop)",g_title); else snprintf(t,sizeof t,"%s  |  Video saved in the recordings folder",g_title); SetWindowTextA(h,t); return 0; }
@@ -442,8 +530,49 @@ static int pad_presentation(int slot){
     default: return 0;
   }
 }
+/* Local-only presentation. The gamepad family, UDP handshake and input
+   packets are independent of these four bits. The UI follows real activity,
+   not stick drift, autorepeat, a script driving a menu or a remote player. */
+static unsigned desktop_visuals;
+unsigned win_desktop_visuals(void){
+  return __atomic_load_n(&desktop_visuals,__ATOMIC_ACQUIRE);
+}
+static void desktop_presentation(const WinGamepad* d,int kb,int replay,int focused,u64 desktop){
+  static unsigned held, shared, last_slot=2, previous_pads, stick_held;
+  static u64 previous[2], previous_desktop;
+  /* Only a new control takes over a shared prompt. Holding a direction must
+     not reclaim the prompt every frame while a partner uses their pad. */
+  int used=(desktop & ~previous_desktop)!=0;
+  previous_desktop=desktop;
+  unsigned connected=(!!d[0].id) | ((!!d[1].id)<<1);
+  unsigned keyboard=1u<<kb, down=0, motion=0;
+  if(last_slot!=(unsigned)kb || ((connected^previous_pads)&keyboard)){
+    held=!(connected&keyboard);
+    shared=held && !kb;
+    last_slot=(unsigned)kb;
+  }
+  for(unsigned i=0;i<2;i++){
+    const PadState* p=&d[i].pad;
+    if(d[i].id && (abs(p->lx)>16000 || abs(p->ly)>16000 ||
+                   abs(p->rx)>16000 || abs(p->ry)>16000)) motion|=1u<<i;
+    if(d[i].id && (p->buttons&~previous[i])) down|=1u<<i;
+    previous[i]=p->buttons;
+  }
+  down|=motion&~stick_held;
+  previous_pads=connected;
+  stick_held=motion;
+  if(focused){
+    if(down&keyboard) held=0;
+    if(down&(desktop_online?1u:3u)) shared=0;
+    if(used) held=shared=1;
+  }
+  if(desktop_policy==2) held=shared=1;
+  unsigned v=(!desktop_policy || replay) ? 0u : (held?keyboard:0u)|(shared?4u:0u)|((shared||held)&&g_mouse_mode?8u:0u);
+  if(win_desktop_visuals()!=v) __atomic_store_n(&desktop_visuals,v,__ATOMIC_RELEASE);
+}
+
 static int keyboard_on_p2(const WinGamepad* devices){
-  return __atomic_load_n(&g_kb_player,__ATOMIC_RELAXED)==2 && (devices[0].id || g_script[0] || g_script_file[0]);
+  return !desktop_online && __atomic_load_n(&g_kb_player,__ATOMIC_RELAXED)==2 && (devices[0].id || g_script[0] || g_script_file[0]);
 }
 
 static void publish_pad_kinds(const WinGamepad* devices, int kb2, int replay){
@@ -487,7 +616,10 @@ void video_init(const char* title){
   LOG("gamepads: %s backend\n",win_gamepads_backend());
   WinGamepad initial[WIN_GAMEPAD_SLOTS];
   win_gamepads_poll(initial);
+  const char* role=getenv("SWR_LAN_ROLE");
+  desktop_online=role && (!strcmp(role,"host") || !strcmp(role,"join"));
   publish_pad_kinds(initial,keyboard_on_p2(initial),0);
+  desktop_presentation(initial,keyboard_on_p2(initial),0,0,0);
   orbitals_buttons_set_source(pad_presentation);
   g_ready=CreateEventA(NULL,TRUE,FALSE,NULL);
   _beginthread(win_thread,1<<20,NULL);
@@ -627,6 +759,7 @@ static void video_poll_core(int refresh){
   int foreground=GetForegroundWindow()==g_hwnd && !g_controls_open;
   int focused=foreground && !settings_open();
   u64 k=focused?keys_held:0, b=k&0xFFFFull;
+  u64 desktop=k;
   i32 lx=axis(k,40,42), ly=axis(k,43,41), rx=axis(k,44,46), ry=axis(k,47,45);
   if(g_mouse_mode){
     u64 now=plat_ns(); u64 elapsed=now-g_mouse_time;
@@ -637,7 +770,13 @@ static void video_poll_core(int refresh){
       g_mouse_time=now;
     }
     if(g_mouse_rx || g_mouse_ry){ rx=g_mouse_rx; ry=g_mouse_ry; }
-    if(focused) b|=(u32)InterlockedCompareExchange(&g_mouse_buttons,0,0);
+    if(focused){
+      u32 clicks=(u32)InterlockedCompareExchange(&g_mouse_buttons,0,0);
+      b|=clicks;
+      /* Keep mouse and keyboard edges distinct even for the same action.
+         These presentation bits never enter a PadState. */
+      desktop|=((u64)clicks<<16) | ((u64)!!(g_mouse_rx || g_mouse_ry)<<32);
+    }
   }
   WinGamepad devices[WIN_GAMEPAD_SLOTS];
   PadState pads[WIN_GAMEPAD_SLOTS]={{0}};
@@ -670,7 +809,10 @@ static void video_poll_core(int refresh){
   /* keyboard_player=2: the keyboard (and the mouse as right stick) is player 2, the first gamepad alone is player 1,
      so one pad and the keyboard make two players; player 2 is connected even without a second gamepad */
   int kb2=keyboard_on_p2(devices);
-  if(!refresh) publish_pad_kinds(devices,kb2,g_replay!=NULL);
+  if(!refresh){
+    publish_pad_kinds(devices,kb2,g_replay!=NULL);
+    desktop_presentation(devices,kb2,g_replay!=NULL,focused,desktop);
+  }
   u64 kb_b=b; i32 kb_lx=lx, kb_ly=ly, kb_rx=rx, kb_ry=ry;
   if(kb2){ b=0; lx=ly=rx=ry=0; }
   /* Explicit test scripts provide controllers even when no physical pads are attached. */

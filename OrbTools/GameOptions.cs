@@ -9,12 +9,9 @@ using System.Text;
 using System.Text.RegularExpressions;
 
 internal static class GameOptions {
-    internal sealed class Values {
+    internal sealed class Values : InputValues {
         internal bool Fullscreen = true, Shadows = true, FpsCounter = true;
-        internal int Resolution = 1440, Volume = 100, KeyboardPlayer = 1, Language = 10, FpsCorner;
-        internal string ButtonLayout = "auto";
-        internal int LeftZone = 10, RightZone = 10, RumblePercent = 100;
-        internal bool Vibration = true, XboxOnly;
+        internal int Resolution = 1440, Volume = 100, Language = 10, FpsCorner;
         // -1 leaves the Vulkan present mode to the selected launch profile.
         internal int VSyncMode = -1;
         internal bool VSync {
@@ -32,13 +29,13 @@ internal static class GameOptions {
         }
     }
 
-    static readonly string[] Layouts = { "auto", "xbox", "playstation", "nintendo" };
+    static readonly string[] Layouts = InputValues.Layouts;
     static readonly int[] Resolutions = { 0, 1440, 1620, 1800, 2160 };
 
     // runtime/main.c reads the last exact key from anywhere in Orbitals.ini.
     // settings_win32.inc reads the first case-insensitive key in [Settings].
     // Preserve all unowned lines, including their original line terminators.
-    sealed class Ini {
+    sealed class Ini : LiftoffInput.ISettings {
         internal readonly string FileName;
         readonly bool profile;
         readonly byte[] before;
@@ -112,7 +109,7 @@ internal static class GameOptions {
             return index < 0 ? line.Length : index;
         }
 
-        internal string Get(string key) {
+        public string Get(string key) {
             int index = Find(key);
             if (index < 0) return null;
             string line = lines[index];
@@ -120,7 +117,7 @@ internal static class GameOptions {
             return line.Substring(start, ValueEnd(line, start) - start).Trim().Trim('"');
         }
 
-        internal int Number(string key, int fallback, int low, int high) {
+        public int Number(string key, int fallback, int low, int high) {
             int value;
             return int.TryParse(Get(key), NumberStyles.Integer, CultureInfo.InvariantCulture, out value)
                    && value >= low && value <= high ? value : fallback;
@@ -146,7 +143,7 @@ internal static class GameOptions {
             lines.InsertRange(end, Regex.Split(entry, @"(?<=\n)|(?<=\r)(?!\n)").Where(s => s.Length > 0));
         }
 
-        internal void Set(string key, object data, string section = "Settings") {
+        public void Set(string key, object data, string section = "Settings") {
             string value = data is bool ? ((bool)data ? "1" : "0") : Convert.ToString(data, CultureInfo.InvariantCulture);
             if (Get(key) == value) return;
             int index = Find(key);
@@ -212,12 +209,7 @@ internal static class GameOptions {
     static Values Read(Ini main, Ini pc) {
         var values = new Values();
         values.Fullscreen = pc.Number("borderless", main.Number("fullscreen", 1, 0, 1), 0, 1) != 0;
-        values.KeyboardPlayer = pc.Number("keyboard", main.Number("keyboard_player", 1, 1, 2), 1, 2);
-        values.LeftZone = main.Number("pad_deadzone_left", 10, 0, 30);
-        values.RightZone = main.Number("pad_deadzone_right", 10, 0, 30);
-        values.RumblePercent = main.Number("pad_rumble_percent", 100, 0, 100);
-        values.XboxOnly = main.Number("pad_xinput", 0, 0, 1) != 0;
-        values.Vibration = pc.Number("vibration", main.Number("vibration", 1, 0, 1), 0, 1) != 0;
+        LiftoffInput.Load(main, pc, values);
         values.Volume = pc.Number("volume", 100, 0, 100);
         values.FpsCounter = pc.Number("fps_counter", 1, 0, 1) != 0;
         values.FpsCorner = pc.Number("fps_counter_corner", 0, 0, 3);
@@ -228,8 +220,6 @@ internal static class GameOptions {
         values.Shadows = main.Number("shadows", 1, 0, 1) != 0;
         int height = main.Number("display_resolution", 1440, 0, 2160);
         values.Resolution = Resolutions.Contains(height) ? height : 0;
-        string layout = main.Get("button_layout");
-        if (Layouts.Contains(layout)) values.ButtonLayout = layout;
         values.Remember();
         return values;
     }
@@ -241,10 +231,9 @@ internal static class GameOptions {
     internal static bool Save(string game, Values values) {
         if (values == null) throw new ArgumentNullException("values");
         if (!Layouts.Contains(values.ButtonLayout) || !Resolutions.Contains(values.Resolution)
-            || values.LeftZone < 0 || values.LeftZone > 30 || values.RightZone < 0 || values.RightZone > 30
-            || values.RumblePercent < 0 || values.RumblePercent > 100
+            || !values.ValidInput()
             || values.Volume < 0 || values.Volume > 100 || values.Language < 0 || values.Language > 14
-            || values.KeyboardPlayer < 1 || values.KeyboardPlayer > 2 || values.FpsCorner < 0 || values.FpsCorner > 3
+            || values.FpsCorner < 0 || values.FpsCorner > 3
             || values.VSyncMode < -1 || values.VSyncMode > 1)
             throw new ArgumentException("Выберите допустимые значения параметров игры.");
 
@@ -264,20 +253,8 @@ internal static class GameOptions {
             main.Set("fullscreen", values.Fullscreen, "Display");
             if (pc.Get("borderless") != null) pc.Set("borderless", values.Fullscreen);
         }
-        if (old.KeyboardPlayer != values.KeyboardPlayer) {
-            main.Set("keyboard_player", values.KeyboardPlayer, "Controls");
-            if (pc.Get("keyboard") != null) pc.Set("keyboard", values.KeyboardPlayer);
-        }
+        LiftoffInput.Save(main, pc, old, values);
         if (old.Language != values.Language) main.Set("language", values.Language, "Display");
-        if (old.ButtonLayout != values.ButtonLayout) main.Set("button_layout", values.ButtonLayout, "Controls");
-        if (old.LeftZone != values.LeftZone) main.Set("pad_deadzone_left", values.LeftZone, "Controls");
-        if (old.RightZone != values.RightZone) main.Set("pad_deadzone_right", values.RightZone, "Controls");
-        if (old.RumblePercent != values.RumblePercent) main.Set("pad_rumble_percent", values.RumblePercent, "Controls");
-        if (old.XboxOnly != values.XboxOnly) main.Set("pad_xinput", values.XboxOnly, "Controls");
-        if (old.Vibration != values.Vibration) {
-            main.Set("vibration", values.Vibration, "Controls");
-            if (pc.Get("vibration") != null) pc.Set("vibration", values.Vibration);
-        }
         if (old.Shadows != values.Shadows) main.Set("shadows", values.Shadows, "Graphics");
         if (old.FpsCounter != values.FpsCounter) pc.Set("fps_counter", values.FpsCounter);
         if (old.FpsCorner != values.FpsCorner) pc.Set("fps_counter_corner", values.FpsCorner);

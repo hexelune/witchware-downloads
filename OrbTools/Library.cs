@@ -12,7 +12,7 @@ internal sealed partial class OrbitalsPC {
     PictureBox gameBadge;
     Panel library, libraryBar, setup;
     FlowLayoutPanel games;
-    GameTile orbitalsTile;
+    GameTile orbitalsTile, selectedGame;
     const string AuthorUrl="https://dtf.ru/hex3lune";
 
     // The destination is fixed. Merely showing or focusing the book never opens a browser.
@@ -28,6 +28,7 @@ internal sealed partial class OrbitalsPC {
     sealed class GameTile : Button {
         internal Bitmap Art;
         internal string Caption, Description, Version, AssetKey;
+        internal InputProfile Input;
         internal bool Ready,Paused;
         bool hover;
         internal GameTile() {
@@ -103,10 +104,10 @@ internal sealed partial class OrbitalsPC {
         catch(OutOfMemoryException){} // GDI+ uses this for invalid image formats.
     }
 
-    GameTile AddGame(string name, string version, string description, Bitmap art, string assetKey, Action open) {
+    GameTile AddGame(string name, string version, string description, Bitmap art, string assetKey, InputProfile input, Action open) {
         var tile=new GameTile {Art=art,Caption=name,Version=version,Description=description,AssetKey=assetKey,
-                               AccessibleName="Открыть "+name};
-        tile.Click+=delegate {if(!working && library.Visible)open();};
+                               Input=input,AccessibleName="Открыть "+name};
+        tile.Click+=delegate {if(!working && library.Visible){selectedGame=tile;open();}};
         games.Controls.Add(tile);
         return tile;
     }
@@ -127,7 +128,7 @@ internal sealed partial class OrbitalsPC {
         games=new FlowLayoutPanel {Bounds=new Rectangle(0,66,AreaW+24,395),AutoScroll=true,
             WrapContents=false, FlowDirection=FlowDirection.TopDown, BackColor=Ink };
         library.Controls.Add(games);
-        orbitalsTile=AddGame("Orbitals","1.0.5","Для двоих  ·  Локально и по сети",OrbitalsCover(),"orbitals",()=>OpenOrbitals());
+        selectedGame=orbitalsTile=AddGame("Orbitals","1.0.5","Для двоих  ·  Локально и по сети",OrbitalsCover(),"orbitals",OrbitalsInput(),()=>OpenOrbitals());
         libraryBar=new Panel {Bounds=new Rectangle(1,BottomY,934,63),BackColor=Footer,Visible=false};
         Controls.Add(libraryBar);
         libraryBar.Paint+=delegate(object sender,PaintEventArgs e) {
@@ -352,6 +353,7 @@ internal sealed partial class OrbitalsPC {
 
     async void OpenOrbitals() {
         if(working)return;
+        selectedGame=orbitalsTile;
         if(!preview && pendingSource!=null) { Run("install");return; }
         bool updated=false;
         if(!preview && !CanService()){InstallPage();return;}

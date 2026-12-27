@@ -14,7 +14,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 internal sealed partial class OrbitalsPC {
-    const string LocalReleaseTag = "v0.1.0-beta.24";
+    const string LocalReleaseTag = "v0.1.0-beta.25";
     Release latestRelease;
 
     // Both prereleases and stable releases are visible on this endpoint.

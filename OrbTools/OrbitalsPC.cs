@@ -73,7 +73,7 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
     bool RelayRoom { get {return roomNet.Checked && (action=="web-host" || action=="web-join");} }
     bool DirectRoom { get {return directNet.Checked && (action=="web-host" || action=="web-join");} }
     ComboBox preset, buttons;
-    static readonly string[] Layouts = { "auto", "xbox", "playstation", "nintendo" };
+    static readonly string[] Layouts = InputValues.Layouts;
     TextBox answer, output;
     TransferMeter bar;
     bool working, confirming, preview;
@@ -330,6 +330,10 @@ internal sealed partial class OrbitalsPC : Form, IMessageFilter {
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData) {
         if(keyData==(Keys.Control|Keys.Shift|Keys.C) && copyReport!=null && copyReport.Visible) {
             if((msg.LParam.ToInt64() & (1L<<30))==0)copyReport.PerformClick();
+            return true;
+        }
+        if(keyData==Keys.F9 && CanShowControlGuide()){
+            if((msg.LParam.ToInt64() & (1L<<30))==0) ShowControlGuide();
             return true;
         }
         if(keyData==Keys.F8 && !working){if((msg.LParam.ToInt64() & (1L<<30))==0) ShowAtelierPadTest(); return true;}

@@ -6,11 +6,11 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
 internal sealed class WitchPixels {
-    const int H=259;
+    readonly int H;
     readonly int W;
     const int Dark=0x100d29,Rose=0xff5793,Peach=0xffbe81,Cream=0xfff0cc;
     readonly int[] pixels;
-    WitchPixels(int width=197) { W=width;pixels=new int[W*H]; }
+    WitchPixels(int width=197,int height=259) { W=width;H=height;pixels=new int[W*H]; }
     readonly Random rand=new Random(3145);
     int Rand(int n){return rand.Next(n);}
     void P(int x,int y,int c) {
@@ -274,6 +274,7 @@ internal sealed class WitchPixels {
                 Span(x,x+2,y,0xffe5bd);P(x+1,y+1,0xffe5bd);Span(x,x+2,y+2,0xffe5bd);
             }
         }
+        Stargazer();
         Cat(mode==8);
     }
     // The ribbon, star clasp and crooked tip are the atelier's signature.
@@ -296,6 +297,89 @@ internal sealed class WitchPixels {
             }
             P(x+i,y+j,c);
         }
+    }
+    // Two 99x73 logical cells from the author's portrait sheet, displayed 1:1.
+    internal static Bitmap GuideFace(bool smile) {
+        const int width=99, height=73, length=width*height*4;
+        using(var file=typeof(WitchPixels).Assembly.GetManifestResourceStream("Guide.bgra")) {
+            if(file==null || file.Length!=2*length)return null;
+            if(smile)file.Position=length;
+            var frame=new WitchPixels(width,height);
+            using(var reader=new System.IO.BinaryReader(file))
+                for(int i=0;i<frame.pixels.Length;i++)frame.pixels[i]=reader.ReadInt32();
+            return frame.Image(1);
+        }
+    }
+
+    // The pair is seen from the ridge. Keep the centre of the valley open.
+    void Stargazer(){
+        Stamp(15,183,
+          "................########",
+          ".............###vpppllls##",
+          "...........##vpppppppllsst#",
+          "..........#vvpppppppppllssg#",
+          ".........#vpppvvvvpvvvppllst#",
+          "........#vpvvv##vvv##vvvplls#",
+          ".......#vvv###..#vv##vvvvplls#",
+          ".......#vv#.....#vvv##vvvvppl#",
+          ".......#v#......#vvv#vvvvvpppl#",
+          "........#.......#vv#vvvvvvvrff#",
+          "...............#vv#vvvvvrrffftt#",
+          "...............#vvvvvrrrffrrvvv#",
+          "..............#vvvrrrffrrvvvvvvv###",
+          "............##rrffffrrvvvvvvvppplll####",
+          "..........##p#rrrrvvvvvvvvvppllllllssst##",
+          "........##vpvvv#vvvvvvvvpppppppppplllgg*g#",
+          "......##vpvvvvvvvvvvvvvvppppplllgggggg###",
+          "....##ppvvvvvvvvvvvvvvvplllggggg######",
+          "..##ppvvvvvvvvvvvvppplllggg#####g**g#",
+          ".#ppvvvvvvvvppppplggggg####vpllg**tg#",
+          "#ppvvvvpppppgggggg#####vpllsstt*ggg#",
+          ".#ggggggggg######pplllssssslggg##pp#",
+          "..############pplllrrrrrllllsl#gg###",
+          "...........#pplllrrpppplllrlss#tltg#",
+          "..........#pllrrppppppppllrpl#t#t**#",
+          "..........#llrppppllllllrrpps#g#t*g#",
+          "..........#llppplrrrpppplrrpl#g##g#",
+          "..........#plplrrppppppprrlpl#*g#",
+          ".........#ppplrrpppplllrrpppllg#",
+          "........#plplrrppplrrrpppplllsp#",
+          "........#pllrrpplrrrppppplrrlspl#",
+          ".........#lllrppllrpppplrrppsllp#",
+          "..........#llrppplrrpplrrppllsllp#",
+          ".........#pllrpppllrpprlppplslplls#",
+          "........#plrlpppllrppprlpppsllppls#",
+          ".......#plrrlppplrrpppllrpplllppls#",
+          ".......#llprrlppplrrpppllrpplslpls#",
+          ".......#plpplrlppplrrppplrppplsls#",
+          ".......#v#llplrpplplrrppplppplss#v#",
+          "......#vv#ppprrpllpplrrplllplls#vvp#",
+          "......#vvv##llrpppllpprrppplpp#vvvvl#",
+          ".....#vvvvvv#ppp#pplrppplp##vvv##vvl#",
+          ".....#vv###vv###vv#pppll##vvv####vvpl#",
+          "....#vv####vvvvvvv######vvv#######vvl#",
+          "....#vv####vvvvvvvvvvvvvvv####vv##vvl#",
+          "...#vv####vvv##vvvvvvvvvv####vvv###vpl#",
+          "...#v####vvvv##vvvvvvvvv####vvvv###vvl#",
+          "..#vv####vvv####vvvvvvv#####vvvv###vvpl#",
+          ".#vv####vvvv#####vvvvv#######vvv####vvl#",
+          "#vv####vvvv########vv#########vv####vvl#",
+          "######vvv###########################vpl#",
+          "#####v###########################vvplls#",
+          ".############################vvvvpllls#",
+          "..############################ppllls##",
+          "....##########################ll###",
+          "........#######################");
+        Stamp(23,195,
+          "...##...##",
+          "..#ss###sf#",
+          ".#rfffgrrr#",
+          ".#rrrgv#f#",
+          "..###g*g#",
+          "...#r##fr#",
+          "..#ff#.#f#",
+          ".#fr#..#r#",
+          ".#r#....#");
     }
     void Cat(bool asleep){
         if(!asleep) {

@@ -17,11 +17,11 @@ EXTRA_SOURCES = {"runtime/nvn/vk/vk_sequence.inc", "runtime/nvn/vk/vk_multi.inc"
                  "runtime/nvn/vk/vk_tex_worker.inc"}
 OMIT = (".github/*", "docs/images/*", "README.md")  # upstream screenshot gallery
 SOURCES = ("maintenance.py", "Service.cs", "level.py", "six_levels.py", "build.py", "build_qhd.py", "bridge.py", "fps.py", "OrbitalsPC.cs", "README-RU.txt",
-           "HexTheme.cs", "FpsView.cs", "Activation.cs", "ActivationWindow.cs", "Advisor.cs", "IncidentBook.cs", "Library.cs", "DiscordRpc.cs", "WitchPresence.cs", "GameOptions.cs", "InstallProgress.cs", "Recovery.cs", "Resume.cs", "art/hex3lune.png",
-           "art/discord/witchware.ico", "art/discord/witchware.png", "art/orbitals-cover.png",
+           "HexTheme.cs", "FpsView.cs", "Activation.cs", "ActivationWindow.cs", "Advisor.cs", "IncidentBook.cs", "Library.cs", "DiscordRpc.cs", "WitchPresence.cs", "InputProfiles.cs", "ControlsDesk.cs", "BindingDesk.cs", "GameOptions.cs", "InstallProgress.cs", "Recovery.cs", "Resume.cs", "art/hex3lune.png",
+           "art/discord/witchware.ico", "art/discord/witchware.png", "art/orbitals-cover.png", "art/guide.bgra",
            "Atmosphere.cs", "WitchPixels.cs", "AtelierInput.cs", "Adventures.cs", "ReleaseDesk.cs", "CompactUpdate.cs", "SelfUpdate.cs", "DesktopShortcut.cs", "GameLocations.cs", "relocate.py",
            "Uninstall.cs", "uninstall.py", "nup_choice.py", "mods.py", "ModDesk.cs", "SaveDesk.cs",
-           "PadDrawing.cs", "pad_art.py", "art/xbox_l.bgra", "art/xbox_r.bgra",
+           "PadDrawing.cs", "Keycaps.cs", "art/desktop.bgra", "pad_art.py", "art/xbox_l.bgra", "art/xbox_r.bgra",
            "kit-files.txt", "app.manifest", "test_pair.py", "check.py", "presence.py", "chapters.py", "game_status.py", "game_health.py", "effects.py",
            "incident_scan.py", "incident_network.py", "incident_store.py", "incident_watch.py",
            "DiscordLaunch.cs", "RoomGuide.cs", "virtual_lan.py", "VirtualLanHost.cs", "VirtualLanPackets.cs", "VirtualLanAdapter.cs", "redist/LICENSE-wintun.txt",
@@ -187,7 +187,7 @@ def main():
         subprocess.run([plate, TOOLS / "art/hex3lune.png"], check=True)
         draw = Path(temp) / "draw.exe"
         subprocess.run([compiler, "/nologo", "/platform:x64", "/optimize+", "/out:"+str(draw),
-                        "/reference:System.Drawing.dll", TOOLS/"PadDrawing.cs"], check=True)
+                        "/reference:System.Drawing.dll", TOOLS/"PadDrawing.cs", TOOLS/"Keycaps.cs"], check=True)
         subprocess.run([draw, TOOLS / "art"], check=True)
         archive = Path(temp) / "kit.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as z:
@@ -224,7 +224,7 @@ def main():
                     or b"NXRT_VK_TEXIO_LEVEL" not in data or b"texio_test enabled" in data
                     or b"PGO: renderer profile dumped" in data):
                 raise ValueError("Rebuild the release renderer before packaging.")
-            if b"SWR_TEST_PAD1" in data or b"Orbitals SDL virtual fixture" in data:
+            if b"desktop art: loaded key" not in data or b"QA INPUT ONLY" in data or b"SWR_TEST_PAD1" in data or b"Orbitals SDL virtual fixture" in data:
                 raise ValueError("A controller test runtime must not be distributed.")
             z.write(runtime,"Liftoff-Dev/bin/runtime_win64_win32.exe")
             for name in SOURCES:
@@ -249,12 +249,13 @@ def main():
                         "/reference:System.Windows.Forms.dll", "/reference:System.Web.Extensions.dll", "/reference:System.Drawing.dll",
                         "/resource:" + str(TOOLS / "art/discord/witchware.png") + ",Witchware.png",
                         "/resource:" + str(TOOLS / "art/orbitals-cover.png") + ",OrbitalsCover.png",
+                        "/resource:" + str(TOOLS / "art/guide.bgra") + ",Guide.bgra",
                         "/resource:" + str(examples) + ",Activities.tsv",
                         str(TOOLS / "OrbitalsPC.cs"), str(TOOLS / "Library.cs"), str(TOOLS / "DiscordRpc.cs"), str(TOOLS / "WitchPresence.cs"),
                         str(TOOLS / "HexTheme.cs"), str(TOOLS / "FpsView.cs"), str(TOOLS / "Activation.cs"), str(TOOLS / "ActivationWindow.cs"), str(TOOLS / "Advisor.cs"), str(TOOLS / "IncidentBook.cs"), str(TOOLS / "InstallProgress.cs"), str(TOOLS / "Service.cs"),
                         str(TOOLS / "Resume.cs"),str(TOOLS / "Recovery.cs"),
                         str(TOOLS / "Atmosphere.cs"), str(TOOLS / "WitchPixels.cs"), str(TOOLS / "AtelierInput.cs"),
-                        str(TOOLS / "ReleaseDesk.cs"),str(TOOLS / "CompactUpdate.cs"),str(TOOLS / "SelfUpdate.cs"),str(TOOLS / "DesktopShortcut.cs"),str(TOOLS / "GameLocations.cs"),str(TOOLS / "Adventures.cs"), str(TOOLS / "GameOptions.cs"),
+                        str(TOOLS / "ReleaseDesk.cs"),str(TOOLS / "CompactUpdate.cs"),str(TOOLS / "SelfUpdate.cs"),str(TOOLS / "DesktopShortcut.cs"),str(TOOLS / "GameLocations.cs"),str(TOOLS / "Adventures.cs"), str(TOOLS / "InputProfiles.cs"),str(TOOLS / "ControlsDesk.cs"),str(TOOLS / "BindingDesk.cs"),str(TOOLS / "GameOptions.cs"),
                         str(TOOLS / "Uninstall.cs"),str(TOOLS / "ModDesk.cs"),str(TOOLS / "SaveDesk.cs")]
         subprocess.run(command,check=True)
         print(output, output.stat().st_size, hashlib.sha256(output.read_bytes()).hexdigest())
