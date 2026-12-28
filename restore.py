@@ -34,7 +34,7 @@ KIT_SHA = 'c1bfa5afca7b3fe926d5a273c401d52060605eef4c00045274f8fb98b03462b1'
 
 def restore(executable):
     expected, name = (ROOT / 'SHA256SUMS.txt').read_text('ascii').strip().split()
-    if name != 'Witchware.exe' or executable.stat().st_size != 314401792:
+    if name != 'Witchware.exe' or executable.stat().st_size != 316591104:
         raise SystemExit('Use Witchware.exe from the release matching this checkout.')
     data = executable.read_bytes()
     if sha256(data).hexdigest() != expected:
@@ -44,7 +44,7 @@ def restore(executable):
     kit = data[offset:offset+KIT_SIZE]
     if sha256(kit).hexdigest() != KIT_SHA:
         raise SystemExit('Unexpected embedded archive.')
-    resources = {'Kit.zip': (722532, 258868681, 'c1bfa5afca7b3fe926d5a273c401d52060605eef4c00045274f8fb98b03462b1'), 'Activities.tsv': (262198708, 12029, '22b1067527c1eb9f8810710539051f80c61fb737c50479c66744f714298561e8'), 'ArmyRuntime.zip': (262467188, 49910283, 'f385b9db10404e6bf0cc9fa165ac6092a7f534edf883a2d49ee226b26802b240'), 'ArmyRuntime.files': (262462068, 5109, '441e1327cc40e89ded66c69e13adc90358c2a951554d7df125c92d942afaade8'), 'ArmyCover.jpg': (312377476, 745131, '9475fd00d4e702254fd099b063352e50eb3d1984a5727b11737e8da9f69df643'), 'ArmyLogo.png': (313122612, 513733, '0afab2da19bfb21dda2a0bb5c832c2fd210ae820e7c379b71d197d493f91d88a'), 'ArmyOfTwo.ico': (313636356, 229053, 'cb01f2a385ec96bac9b8241c87cea258361845108f5d52d2690a20ca79e5e6d7')}
+    resources = {'Kit.zip': (721860, 258868681, 'c1bfa5afca7b3fe926d5a273c401d52060605eef4c00045274f8fb98b03462b1'), 'Activities.tsv': (262198036, 12029, '22b1067527c1eb9f8810710539051f80c61fb737c50479c66744f714298561e8'), 'ArmyRuntime.zip': (262466516, 49910283, 'f385b9db10404e6bf0cc9fa165ac6092a7f534edf883a2d49ee226b26802b240'), 'ArmyRuntime.files': (262461396, 5109, '441e1327cc40e89ded66c69e13adc90358c2a951554d7df125c92d942afaade8'), 'ArmyCover.jpg': (312376804, 745131, '9475fd00d4e702254fd099b063352e50eb3d1984a5727b11737e8da9f69df643'), 'ArmyLogo.png': (313121940, 513733, '0afab2da19bfb21dda2a0bb5c832c2fd210ae820e7c379b71d197d493f91d88a'), 'ArmyOfTwo.ico': (315827052, 229053, 'cb01f2a385ec96bac9b8241c87cea258361845108f5d52d2690a20ca79e5e6d7'), 'ArmyUpdate.bin': (313635684, 2191360, '2fa93113f524c975ec79d1674c4cdf34600bcaacf6f78b98cb7a290f42c727c9')}
     for name,(offset,length,digest) in resources.items():
         dst = ROOT/'components'/name
         payload = data[offset:offset+length]

@@ -263,6 +263,7 @@ def compile_launcher(compiler,archive,examples,output,repack=True):
         command += ['/resource:'+str(TOOLS/'ArmyOfTwo.files')+',ArmyOfTwo.files']+['/resource:'+str(assets/name)+','+name for name in ('ArmyRuntime.files','ArmyRuntime.zip')] + [
             "/resource:" + str(assets/"ArmyCover.jpg") + ",ArmyCover.jpg",
             "/resource:" + str(assets/"ArmyLogo.png") + ",ArmyLogo.png",
+            "/resource:" + str(assets/"ArmyUpdate.bin") + ",ArmyUpdate.bin",
             "/resource:" + str(assets/"ArmyOfTwo.ico") + ",ArmyOfTwo.ico",
             *(str(TOOLS/name) for name in ("ArmyInstall.cs","ArmyWork.cs","ArmyPlay.cs","ArmyDesk.cs","ArmySettings.cs","ArmyModes.cs","ArmyLanHost.cs","ArmyLanPackets.cs"))]
         subprocess.run(command,check=True)

@@ -302,7 +302,7 @@ internal sealed partial class OrbitalsPC {
                 disc=Army.FindDisc(armySource);
                 string orbitals=HasInstall(Root)?Root:SavedFolder(GameId);
                 target=Army.Destination(armyTarget,disc,orbitals);
-                tu=Army.UpdateFor(armyTu,disc,LauncherDirectory,target);
+                tu=Army.UpdateFor(target);
                 if(!EnsureActivation(false))return;
             }
         }catch(Exception e){ArmyProblem(e);return;}

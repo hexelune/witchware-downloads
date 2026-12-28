@@ -78,26 +78,9 @@ internal sealed partial class OrbitalsPC {
         static string SegmentName(string file,int n) {
             return Child(file+".data","Data"+n.ToString("D4",CultureInfo.InvariantCulture));
         }
-        internal static string FindUpdate(string explicitFile,string disc,string launcher) {
-            var candidates=new List<string>();
-            if(!String.IsNullOrWhiteSpace(explicitFile))candidates.Add(LocalPath(explicitFile,false));
-            else {
-                var place=String.IsNullOrEmpty(disc)?null:new DirectoryInfo(Path.GetDirectoryName(disc));
-                var folders=new List<string>{launcher};
-                for(int i=0;i<5 && place!=null && place.Parent!=null;i++,place=place.Parent)folders.Add(place.FullName);
-                foreach(var dir in folders.Distinct(StringComparer.OrdinalIgnoreCase)) {
-                    candidates.Add(Path.Combine(dir,Update));
-                    candidates.Add(Path.Combine(dir,"TU TU_12K222C",Update));
-                    candidates.Add(Path.Combine(dir,"000B0000",Update));
-                }
-            }
-            foreach(string file in candidates)if(Match(file,2191360,UpdateHash))return file;
-            throw new IOException("Нужен Title Update 2 для европейской Army of Two. Нажмите «Выбрать TU2» и укажите TU_12K222C…G1.");
-        }
-        // Repair can reuse a verified TU2 without the original TU container.
-        internal static string UpdateFor(string selected,string disc,string launcher,string root){
+        internal static string UpdateFor(string root){
             if(Managed(root) && Match(Child(root,Patch.Name),Patch.Size,Patch.Hash))return "";
-            return FindUpdate(selected,disc,launcher);
+            return Update;
         }
         internal sealed class Entry {
             internal string Name,Hash;
@@ -241,13 +224,21 @@ internal sealed partial class OrbitalsPC {
         static void InstallUpdate(string dest,string tu,CancellationToken cancel) {
             string patch=Child(dest,Patch.Name);
             if(Match(patch,Patch.Size,Patch.Hash))return;
-            if(String.IsNullOrEmpty(tu) || !Match(tu,2191360,UpdateHash))
-                throw new IOException("Для восстановления обновления нужен исходный файл TU2.");
             var stage=Child(dest,".tu-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(stage);
             string part=Child(stage,"default.xexp");
+            string container=Child(stage,Update);
             try {
-                var start=new ProcessStartInfo(Child(dest,"ww_media.exe"),"extract "+Q(tu)+" "+Q(stage)+" --only=default.xexp") {
+                cancel.ThrowIfCancellationRequested();
+                using(var data=typeof(Army).Assembly.GetManifestResourceStream("ArmyUpdate.bin")){
+                    if(data==null || data.Length!=2191360 || Digest(data)!=UpdateHash)
+                        throw new IOException("Повреждён компонент установки. Загрузите Witchware.exe заново.");
+                    data.Position=0;
+                    using(var output=new FileStream(container,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                        data.CopyTo(output);
+                }
+                cancel.ThrowIfCancellationRequested();
+                var start=new ProcessStartInfo(Child(dest,"ww_media.exe"),"extract "+Q(container)+" "+Q(stage)+" --only=default.xexp") {
                     WorkingDirectory=dest,CreateNoWindow=true,UseShellExecute=false,RedirectStandardOutput=true
                 };
                 using(var proc=Process.Start(start)) {
@@ -259,6 +250,7 @@ internal sealed partial class OrbitalsPC {
                 Directory.CreateDirectory(Path.GetDirectoryName(patch));
                 Commit(part,patch);
             }finally{
+                if(File.Exists(container))File.Delete(container);
                 if(File.Exists(part))File.Delete(part);
                 if(!Directory.EnumerateFileSystemEntries(stage).Any())Directory.Delete(stage,false);
             }

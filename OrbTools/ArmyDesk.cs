@@ -34,7 +34,7 @@ internal sealed partial class OrbitalsPC {
     Panel armyPage,armyBar;
     Key armyReturn,armyHelp,armyFooterDiscord;
     Label armyFoot;
-    string armySection="",armyRoot="",armySource="",armyTarget="",armyTu="";
+    string armySection="",armyRoot="",armySource="",armyTarget="";
     const string ArmyKey=@"\Games\ArmyOfTwo";
     bool ArmyVisible {get{return armyPage!=null && armyPage.Visible;}}
     static Bitmap ArmyCover(){
@@ -218,8 +218,7 @@ internal sealed partial class OrbitalsPC {
         ArmyFinish(open);
     }
     TextBox armyPath,armyInstallTo;
-    Label armySetupStatus,armyUpdateStatus;
-    Key armyChooseTu;
+    Label armySetupStatus;
     string DefaultArmyTarget(){
         if(!String.IsNullOrEmpty(armyRoot))return armyRoot;
         string folder=LauncherDirectory.TrimEnd('\\');
@@ -248,16 +247,7 @@ internal sealed partial class OrbitalsPC {
             if(path!=null)armyInstallTo.Text=path;
         },"folder");
         if(installed || paused){armyInstallTo.ReadOnly=true;dest.Enabled=false;}
-        armyUpdateStatus=ArmyText("Обновление TU2",0,238,AreaW,30,17,Blush,true);
-        armyChooseTu=Btn(armyPage,"Выбрать TU2",281,231,175,42,PanelColor,()=>{
-            using(var d=new OpenFileDialog{Title="Обновление TU2 для Army of Two (EU)",CheckFileExists=true,
-                Filter="Обновление EU|TU_12K222C*|Все файлы|*.*",RestoreDirectory=true,DereferenceLinks=false}){
-                if(d.ShowDialog(this)!=DialogResult.OK)return;
-                armyTu=d.FileName;
-                ArmyCheckSource();
-            }
-        },"folder");
-        armySetupStatus=ArmyText("",1,276,455,106,15,Muted);
+        armySetupStatus=ArmyText("",1,244,455,138,15,Muted);
         armyPath.AllowDrop=true;
         armyPath.DragEnter+=delegate(object sender,DragEventArgs e){
             if(e.Data.GetDataPresent(DataFormats.FileDrop))e.Effect=DragDropEffects.Copy;
@@ -278,25 +268,15 @@ internal sealed partial class OrbitalsPC {
         }
         ArmyFinish(armyPath.TextLength==0?source:install);
     }
-    void ArmyCheckSource(bool showMissing=false){
+    void ArmyCheckSource(){
         if(working || armySection!="setup")return;
-        bool found=false;
         string disc="",problem="";
         if(!preview && !String.IsNullOrWhiteSpace(armyPath.Text)){
             try{disc=Army.FindDisc(armyPath.Text.Trim());}
             catch(Exception e){problem=e.Message;}
         }
-        try{
-            if(!preview)Army.UpdateFor(armyTu,disc,LauncherDirectory,armyInstallTo.Text.Trim());
-            found=!showMissing;
-        }catch(Exception e){if(armyTu!="")problem=e.Message;}
-        armyChooseTu.Visible=!found;
-        armyUpdateStatus.Width=found?AreaW:270;
-        armyUpdateStatus.ForeColor=found?H(0x95ead2):Blush;
-        armyUpdateStatus.Text=found?(armyTu==""?"Обновление TU2 найдено автоматически":"Обновление TU2 проверено"):"Обновление TU2";
         armySetupStatus.ForeColor=problem.Length>0?Gold:Muted;
-        armySetupStatus.Text=problem.Length>0?problem:!found?
-            "Лаунчер ищет TU2 рядом с трилогией и своим EXE.\nЕсли обновление хранится в другом месте,\nнажмите «Выбрать TU2».":
+        armySetupStatus.Text=problem.Length>0?problem:
             (preview || disc!=""?"Первая часть найдена. Лаунчер проверит каждый файл\nи соберёт версию для ПК в отдельной папке.":
             "Перетащите сюда папку Army of Two 1-3 или выберите\nеё кнопкой «Обзор». Лаунчер соберёт версию для ПК.")+
             "\nФайлы трилогии останутся без изменений.";
@@ -307,7 +287,7 @@ internal sealed partial class OrbitalsPC {
         if(armySection=="preferences")
             text="Чёткое изображение\nДля 2К и 4К попробуйте TAA и резкость 60 %. Если за движущимися объектами остаётся след, выберите SMAA. FXAA подойдёт для слабых видеокарт.\n\nРезкость применяется после сглаживания. Значение 0 отключает фильтр. На вкладке «Экран» выберите «Меню и текст» → «Авто» или укажите масштаб. В тесных полях игра ограничит увеличение. Значки подстраиваются под устройство. F9 показывает раскладку.\n\nКампания вдвоём\nЛимит FPS должен совпадать у обоих игроков. Разрешение, сглаживание и резкость каждый может выбрать сам.";
         else if(armySection=="setup" || armySection=="service" || armySection=="install")
-            text="Установка из трилогии\nВыберите скачанную папку Army of Two 1-3 или папку первой части внутри неё. Лаунчер прочитает данные европейского издания и подготовит игру для Windows. Выберите отдельную пустую папку на диске с 6,5 ГБ свободного места.\n\nОбновление TU2\nЕсли лаунчер не нашёл его рядом с собой или с трилогией, укажите файл TU_12K222C…G1 через «Выбрать TU2».\n\nУстановку можно приостановить. Для продолжения снова выберите Army of Two в библиотеке.";
+            text="Установка из трилогии\nВыберите скачанную папку Army of Two 1-3 или папку первой части внутри неё. Лаунчер прочитает данные европейского издания и подготовит игру для Windows. Выберите отдельную пустую папку на диске с 6,5 ГБ свободного места.\n\nУстановку можно приостановить. Для продолжения снова выберите Army of Two в библиотеке.";
         else if(armySection=="more" || armySection=="address" || armySection=="entry" ||
                 ((armySection=="host" || armySection=="guest") && armyKind!="room"))
             text="Два кода\nВедущий выбирает «Создать комнату» и отправляет первый код напарнику. Напарник выбирает «Присоединиться», вставляет код и отправляет ответ. Ведущий вставляет ответ и нажимает «Подключиться». Сверьте шесть цифр. Передавайте коды только лично.\n\nПо IP\nНужен публичный IPv4 ведущего и доступ к порту 47017 по TCP и UDP.\n\nLAN / VPN\nВ общей сети найдите комнату или введите IPv4 ведущего. Виртуальная LAN потребует прав администратора для Wintun.";
@@ -546,7 +526,7 @@ internal sealed partial class OrbitalsPC {
         armyTile.PerformClick();
         Snapshot("army-home");
         ArmySetup();Snapshot("army-repair");
-        armyTile.Ready=false;ArmySetup();Snapshot("army-setup");ArmyCheckSource(true);Snapshot("army-tu");
+        armyTile.Ready=false;ArmySetup();Snapshot("army-setup");
         ArmyWaiting("install");
         armyJob="install";
         ArmyReport(Army.Work.Extract,56,721,1958,3226053366L,Army.DiscBytes);
