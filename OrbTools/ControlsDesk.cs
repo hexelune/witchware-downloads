@@ -90,7 +90,8 @@ internal sealed partial class OrbitalsPC {
     }
     bool CanShowControlGuide() {
         return !working && trackedGame==null && selectedGame!=null && selectedGame.Input!=null &&
-               ((home.Visible && playHub.Visible) || (options.Visible && !ContainsOpenList(options)));
+               ((home.Visible && playHub.Visible) || (options.Visible && !ContainsOpenList(options)) ||
+                (ArmyVisible && armySection=="home" && selectedGame==armyTile));
     }
     void ShowControlGuide() {
         if(!CanShowControlGuide())return;

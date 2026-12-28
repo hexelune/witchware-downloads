@@ -122,6 +122,8 @@ nxloader.py
 portable.txt
 recomplauncher.json
 runtime/astc.c
+runtime/atelier_keys.inc
+runtime/atelier_panel.inc
 runtime/audio.c
 runtime/audio.h
 runtime/audio_limit.h

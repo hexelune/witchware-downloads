@@ -591,7 +591,7 @@ internal sealed partial class OrbitalsPC {
                 return;
             }
             if(current==null) {
-                if(form==owner && owner.library.Visible)owner.orbitalsTile.Select();
+                if(form==owner && owner.library.Visible)(owner.selectedGame??owner.orbitalsTile).Select();
                 else if(controls.Count!=0)controls[0].Select();
                 return;
             }

@@ -49,3 +49,6 @@ OrbTools/rtc/bin/
 *.ini
 *.bak
 *.tmp
+
+/components/
+/OrbTools/art/atelier.bgra

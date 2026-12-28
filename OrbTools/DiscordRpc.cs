@@ -19,6 +19,7 @@ internal sealed class DiscordRpc : IDisposable
     const int SubscribeAttempts = 3;
     const int Handshake = 0, Frame = 1, Close = 2, Ping = 3, Pong = 4;
     const string RoomPrefix = "WWQ1-";
+    const string ArmyPrefix = "WWA1-";
 #if DISCORD_RPC_MOCK
     // The test binary can only connect to a fresh, private server in its own test.
     internal static readonly string MockName = "Orbitals-CSharp-Mock-" + Guid.NewGuid().ToString("N");
@@ -77,7 +78,8 @@ internal sealed class DiscordRpc : IDisposable
     // launch argument, alternative transport or loopback test invitation.
     static bool IsRoom(string value)
     {
-        if (value == null || value.Length != 75 || !value.StartsWith(RoomPrefix, StringComparison.Ordinal))
+        if (value == null || value.Length != 75 || !(value.StartsWith(RoomPrefix, StringComparison.Ordinal)
+                || value.StartsWith(ArmyPrefix, StringComparison.Ordinal)))
             return false;
         string token = value.Substring(RoomPrefix.Length);
         try
@@ -137,7 +139,9 @@ internal sealed class DiscordRpc : IDisposable
         }
         static string Limit(string text)
         {
-            if (String.IsNullOrEmpty(text) || text.IndexOf(RoomPrefix, StringComparison.Ordinal) >= 0) return "";
+            if (String.IsNullOrEmpty(text) || text.IndexOf(RoomPrefix, StringComparison.Ordinal) >= 0 ||
+                text.IndexOf(ArmyPrefix, StringComparison.Ordinal)>=0 || text.IndexOf("WWA2-",StringComparison.Ordinal)>=0 ||
+                text.IndexOf("WAL1-",StringComparison.Ordinal)>=0 || text.IndexOf("WAI1-",StringComparison.Ordinal)>=0) return "";
             int n = 0, bytes = 0;
             while (n < text.Length)
             {

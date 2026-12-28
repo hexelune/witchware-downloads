@@ -85,6 +85,7 @@ internal sealed partial class OrbitalsPC {
         return label;
     }
     void PublishPresence() {
+        if(ArmyVisible){PublishArmy();return;}
         RefreshPortrait();
         string key=PresenceKey();
         string[] fields;
@@ -119,8 +120,8 @@ internal sealed partial class OrbitalsPC {
         footer.ForeColor=key.Contains(":")?Lilac:Muted;
         if(working && (presenceMode=="host" || presenceMode=="join")) {
             title.Text="Orbitals  ·  Игра по сети";
-            hint.Text=currentChapter>0?"Настройки открываются по F10. Нажмите F11 для смены режима окна или Alt+F4 для выхода.":
-                "Когда оба увидят стартовый экран, нажмите пробел и выберите локальную игру (Play Local). Уровень запускает ведущий.";
+            hint.Text=currentChapter>0?"Настройки открываются по F1. Нажмите F11 для смены режима окна или Alt+F4 для выхода.":
+                OrbitalsNetworkHint(presenceMode=="host");
         }
     }
 }

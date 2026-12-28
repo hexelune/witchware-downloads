@@ -29,11 +29,11 @@ internal sealed partial class OrbitalsPC {
         internal Bitmap Art;
         internal string Caption, Description, Version, AssetKey;
         internal InputProfile Input;
-        internal bool Ready,Paused;
+        internal bool Ready,Paused,Refreshable;
         bool hover;
         internal GameTile() {
             Cursor=Cursors.Hand; FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0;
-            Size=new Size(AreaW,384); Margin=new Padding(0,0,0,8);
+            Size=new Size(AreaW,188); Margin=new Padding(0,0,0,9);
             SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
         }
         protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
@@ -50,22 +50,22 @@ internal sealed partial class OrbitalsPC {
             g.Clear(Ink);
             Tile(g,focus?Blush:H(0x584571),0,0,Width,Height,8);
             Tile(g,PanelColor,2,2,Width-4,Height-4,7);
-            g.DrawImageUnscaled(Art,4,4);
-            using(var h=new Font("Segoe UI",26,FontStyle.Bold,GraphicsUnit.Pixel))
-            using(var small=new Font("Segoe UI",15,GraphicsUnit.Pixel))
-            using(var btn=new Font("Segoe UI",16,FontStyle.Bold,GraphicsUnit.Pixel)) {
-                int y=Art.Height+4;
-                TextRenderer.DrawText(g,Caption,h,new Rectangle(24,y+10,248,39),Pale,Mid);
-                TextRenderer.DrawText(g,Description,small,new Rectangle(24,y+48,265,24),Muted,Mid);
+            int y=119;
+            var src=new Rectangle(0,(Art.Height-115)/2+(AssetKey=="orbitals"?8:0),448,115);
+            g.DrawImage(Art,new Rectangle(4,4,448,115),src,GraphicsUnit.Pixel);
+            using(var h=new Font("Segoe UI",22,FontStyle.Bold,GraphicsUnit.Pixel))
+            using(var small=new Font("Segoe UI Semibold",14,GraphicsUnit.Pixel))
+            using(var btn=new Font("Segoe UI",15,FontStyle.Bold,GraphicsUnit.Pixel)) {
+                TextRenderer.DrawText(g,Caption,h,new Rectangle(16,y+5,275,31),Pale,Mid);
                 Color status=Ready?H(0x95ead2):Gold;
-                Tile(g,status,25,y+90,8,8,2);
-                TextRenderer.DrawText(g,Paused?"Установка приостановлена":Ready?"Установлена  ·  "+Version:"Доступна установка",small,
-                    new Rectangle(43,y+81,240,26),status,Mid);
-                int x=Width-169;
-                Tile(g,H(0xac386b),x,y+39,145,49,6);
-                Tile(g,focus?Blush:Ice,x,y+39,145,46,6);
-                TextRenderer.DrawText(g,Paused?"Продолжить":"Открыть",btn,new Rectangle(x+(Paused?10:23),y+39,Paused?102:83,46),Ink,Mid);
-                Mark(g,"join",x+113,y+62,Ink);
+                Tile(g,status,20,y+46,7,7,2);
+                string info=Paused?"Установка приостановлена":Refreshable?"Обновить компоненты":Ready?"Установлена  ·  "+Version:"Доступна установка";
+                TextRenderer.DrawText(g,info,small,new Rectangle(32,y+37,240,23),status,Mid);
+                int x=Width-164;
+                Tile(g,H(0xac386b),x,y+12,146,46,6);
+                Tile(g,focus?Blush:Ice,x,y+12,146,43,6);
+                TextRenderer.DrawText(g,Paused?"Продолжить":"Открыть",btn,new Rectangle(x+(Paused?10:21),y+12,103,43),Ink,Mid);
+                Mark(g,"join",x+123,y+34,Ink);
             }
         }
     }
@@ -106,7 +106,7 @@ internal sealed partial class OrbitalsPC {
 
     GameTile AddGame(string name, string version, string description, Bitmap art, string assetKey, InputProfile input, Action open) {
         var tile=new GameTile {Art=art,Caption=name,Version=version,Description=description,AssetKey=assetKey,
-                               Input=input,AccessibleName="Открыть "+name};
+                               Input=input,AccessibleDescription=description,AccessibleName="Открыть "+name};
         tile.Click+=delegate {if(!working && library.Visible){selectedGame=tile;open();}};
         games.Controls.Add(tile);
         return tile;
@@ -129,6 +129,8 @@ internal sealed partial class OrbitalsPC {
             WrapContents=false, FlowDirection=FlowDirection.TopDown, BackColor=Ink };
         library.Controls.Add(games);
         selectedGame=orbitalsTile=AddGame("Orbitals","1.0.5","Для двоих  ·  Локально и по сети",OrbitalsCover(),"orbitals",OrbitalsInput(),()=>OpenOrbitals());
+        armyTile=AddGame(Army.Title,"2008  ·  TU2","Кампания  ·  Один или вдвоём",ArmyCover(),"army_of_two",ArmyInput(),OpenArmy);
+        BuildArmy();
         libraryBar=new Panel {Bounds=new Rectangle(1,BottomY,934,63),BackColor=Footer,Visible=false};
         Controls.Add(libraryBar);
         libraryBar.Paint+=delegate(object sender,PaintEventArgs e) {
@@ -139,6 +141,7 @@ internal sealed partial class OrbitalsPC {
         AddGrimoire(libraryBar,335,9);
         discord=Btn(libraryBar,"Ожидание Discord",632,9,282,44,PanelColor,DiscordOptions,"discord");
         discord.AccessibleDescription="Приглашения и открытие лаунчера из Discord";
+        discord.TextChanged+=delegate{if(!armyFooterDiscord.IsDisposed)armyFooterDiscord.Text=discord.Text;};
         discord.MouseEnter+=delegate {
             string last=presence==null?null:presence.LastDetails;
             tips.SetToolTip(discord,"Нажмите, чтобы настроить открытие WitchWare из Discord."+(last==null?"":"\n"+Brand+"  ·  "+last));
@@ -160,7 +163,7 @@ internal sealed partial class OrbitalsPC {
 
     sealed class VirtualLanChoice : Form {
         internal string Operation {get;private set;}
-        internal VirtualLanChoice(OrbitalsPC owner) {
+        internal VirtualLanChoice(OrbitalsPC owner,string prefix="WWL1-") {
             Text="Виртуальная LAN";
             AutoScaleMode=AutoScaleMode.None;
             FormBorderStyle=FormBorderStyle.None;
@@ -172,7 +175,7 @@ internal sealed partial class OrbitalsPC {
             owner.TextAt(this,Text,26,15,508,42,26,Pale,true);
             owner.DialogClose(this,"Закрыть виртуальную LAN",Close);
             owner.TextAt(this,"На обоих ПК выберите «Виртуальная LAN».",26,64,578,29,17,Blush,true);
-            owner.TextAt(this,"Ведущий отправляет код WWL1- лично напарнику. Комната\nиспользует те же узлы связи, что и обычный режим.",26,96,578,48,16,Pale);
+            owner.TextAt(this,"Ведущий отправляет код "+prefix+" лично напарнику. Комната\nиспользует те же узлы связи, что и обычный режим.",26,96,578,48,16,Pale);
             owner.TextAt(this,"После сверки цифр Windows может запросить права администратора\nдля адаптера Wintun. Драйвер может остаться после игры.",26,158,578,54,16,Gold);
             owner.TextAt(this,"Напарник и ретранслятор n0 видят ваш IP. Роутер может\nвременно открыть порт через UPnP.",26,222,578,51,16,Muted);
             var bar=DialogBar(this);
@@ -195,6 +198,7 @@ internal sealed partial class OrbitalsPC {
     }
 
     void OpenGuide() {
+        if(ArmyVisible || (library.Visible && armyTile.Focused)){ArmyGuide();return;}
         bool install=setup.Visible || (library.Visible && !orbitalsTile.Ready) || (busy.Visible && action=="install");
         using(var guide=new QuickGuide(this,install,localNet.Checked))
             guide.ShowDialog(this);
@@ -304,8 +308,8 @@ internal sealed partial class OrbitalsPC {
             }
             Step(4,"Сверьте шесть цифр по голосовой связи",
                 "Сравните цифры на обоих ПК. Только при совпадении ведущий подтверждает вход.\nЕсли цифры разные, отмените подключение и создайте новую комнату.");
-            Step(5,"На стартовом экране нажмите пробел и выберите Play Local",
-                "Оставьте оба лаунчера открытыми. Выберите разных героев и подтвердите\nготовность. Уровень запускает ведущий.");
+            Step(5,"Выберите управление на каждом ПК",
+                "Игра пропустит выбор режима. Оставьте лаунчеры открытыми. Выберите разных\nгероев и подтвердите готовность. Уровень запускает ведущий.");
         }
 
         protected override void OnPaint(PaintEventArgs e) {
@@ -319,6 +323,7 @@ internal sealed partial class OrbitalsPC {
 
     void Library() {
         if(working)return;
+        HideArmy();
         ClearCodeForm();
         portraitResult=-1;
         LoadLocalCover();
@@ -327,14 +332,16 @@ internal sealed partial class OrbitalsPC {
         busy.Visible=footer.Visible=service.Visible=serviceBack.Visible=levels.Visible=levelBack.Visible=options.Visible=false;
         orbitalsTile.Paused=!preview && pendingSource!=null;
         orbitalsTile.Ready=preview || (!orbitalsTile.Paused && CanService() && Installed());
+        UpdateArmyTile();
         library.Visible=libraryBar.Visible=true;
         orbitalsTile.Invalidate();
         AcceptButton=null;
-        orbitalsTile.Select();
+        (selectedGame??orbitalsTile).Select();
         Invalidate();
     }
 
     void GamePage() {
+        HideArmy();
         Text=Brand+"  ·  Orbitals";
         library.Visible=libraryBar.Visible=setup.Visible=false;
         title.Visible=true;

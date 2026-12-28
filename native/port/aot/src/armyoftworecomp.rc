@@ -1,0 +1,14 @@
+// armyoftworecomp.rc
+// Resource script for Windows executable icon
+
+#include "winresrc.h"
+
+// Icon resource
+IDI_ICON1 ICON "WitchArmy.ico"
+
+// Original microstructure atlas. No game images in this resource.
+501 RCDATA "WitchMaterials.png"
+
+// Vector HUD, baked for 512, 256 and 128 using area filtering.
+502 RCDATA "WitchOrders.rgba"
+503 RCDATA "WitchField.pack"

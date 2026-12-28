@@ -159,7 +159,7 @@ internal static class LiftoffInput {
     }
 
     static int Sensitivity(string text) {
-        // desktop_input.h uses a multiplier, F10 uses integer percentages.
+        // desktop_input.h uses a multiplier, F1 uses integer percentages.
         double n;
         if (!Double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out n) || !(n > 0)) return 100;
         return (int)(Math.Min(5, Math.Max(.1, n)) * 100 + .5);
@@ -243,7 +243,7 @@ internal sealed partial class OrbitalsPC {
             new Binding(k=>k.Both(2),"Доп. действие","X","Y","△"),
             new Binding(k=>k.Both(5),"Нажать правый стик","R3","RS","R3"),
             new Binding(k=>k.Show(24)+" / "+k.Show(25),"Подтвердить / назад")
-        }, "F2 в игре включает мышь или освобождает курсор. F10 открывает настройки.",
+        }, "F2 в игре включает мышь или освобождает курсор. F1 открывает настройки.",
            "На одном ПК клавиатуру можно отдать игроку 2. По сети вы всегда игрок 1.",
            () => ReadSettings(), OpenControlOptions, LiftoffInput.Filter,actions,DesktopMap.Default,
            delegate(DesktopMap next) {

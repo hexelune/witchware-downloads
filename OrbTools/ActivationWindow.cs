@@ -22,7 +22,7 @@ internal sealed partial class OrbitalsPC {
             BackColor=Ink;
 
             app.TextAt(this,Text,86,13,425,36,25,Pale,true);
-            app.TextAt(this,update?"Обновление лаунчера":"Установка Orbitals",87,49,421,24,15,Lilac,true);
+            app.TextAt(this,update?"Обновление лаунчера":owner.ArmyVisible?"Установка Army of Two":"Установка Orbitals",87,49,421,24,15,Lilac,true);
             app.DialogClose(this,"Закрыть окно активации",Cancel);
 
             app.TextAt(this,"WitchWare проверит ключ без подключения к интернету.\nДля этой учётной записи Windows достаточно одной активации.",

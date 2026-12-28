@@ -303,7 +303,7 @@ internal sealed partial class OrbitalsPC {
     void Sky(Graphics g) {
         using(var starscape=WitchPixels.Background(skyTheme%3,Split/2))g.DrawImageUnscaled(starscape,0,0);
     }
-    static void Wordmark(Graphics g, bool shelf) {
+    static void Wordmark(Graphics g, bool shelf,bool army=false) {
         string[] letters = shelf ? new[] {
             "##.....##/##.....##/##.....##/##..#..##/##..#..##/##.###.##/##.###.##/.###.###./.##...##.",
             ".##./..../###./###./.##./.##./.##./.###/..##",
@@ -324,8 +324,10 @@ internal sealed partial class OrbitalsPC {
             "##..../##..../##..../##..../##..../##..../##..../######/######",
             ".#####./#######/##...##/##...../.#####./.....##/##...##/#######/.#####."
         };
+        if(army)letters=ArmyLetters;
+        int cell=army?4:5;
         for(int shadow=2;shadow>=0;shadow--) {
-            int x=shelf?34:44;
+            int x=army?23:shelf?34:44;
             for(int n=0;n<letters.Length;n++){
                 string[] rows=letters[n].Split('/');
                 // The two W capitals stay legible at the native pixel size.
@@ -333,14 +335,15 @@ internal sealed partial class OrbitalsPC {
                 for(int j=0;j<9;j++) {
                     Color ink=ware ? (shadow==2?H(0x271336):shadow==1?H(0x8454bb):j<7?H(0xe4d4ff):Lilac)
                                    : (shadow==2?H(0x351436):shadow==1?H(0xbe376c):j<7?Pale:H(0xffddbc));
+                    if(army && (n==4 || n==5))ink=shadow==2?H(0x301532):shadow==1?H(0x80324f):j<7?Blush:H(0xee5965);
                     if(shelf && n==1 && j==0) {
                         if(shadow!=0)continue;
                         ink=Blush;
                     }
                     for(int i=0;i<rows[j].Length;i++) if(rows[j][i]=='#')
-                        Fill(g,ink,x+i*5+((8-j)/3)*2,66+j*5+4*shadow,5,5);
+                        Fill(g,ink,x+i*cell+((8-j)/3)*2,66+j*5+4*shadow,cell,5);
                 }
-                x+=rows[0].Length*5+6;
+                x+=rows[0].Length*cell+6+(army && (n==3 || n==5)?12:0);
             }
         }
         // Small personal signature in the same grid as the title.
@@ -371,10 +374,10 @@ internal sealed partial class OrbitalsPC {
         Star(g,shelf?104:44,37,5,Gold); Star(g,shelf?296:350,37,5,Gold);
         if(shelf){Fill(g,Edge,56,37,34,1);Fill(g,Edge,310,37,34,1);}
     }
-    Bitmap Scene(bool shelf=false) {
+    Bitmap Scene(bool shelf=false,bool army=false) {
         Bitmap bg=new Bitmap(Split,BottomY);
         using(var g=Graphics.FromImage(bg)) {
-            Sky(g); Wordmark(g,shelf);
+            Sky(g); Wordmark(g,shelf,army);
             Season(g,skyTheme/3);
         }
         return bg;
@@ -382,7 +385,7 @@ internal sealed partial class OrbitalsPC {
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaint(e);
         var g=e.Graphics;
-        if(scene!=null) g.DrawImageUnscaled(library!=null && library.Visible?libraryScene:scene,0,0);
+        if(scene!=null) g.DrawImageUnscaled(ArmyVisible?ArmySky():library!=null && library.Visible?libraryScene:scene,0,0);
         if(scene!=null && e.ClipRectangle.Left<Split)DrawPortrait(g);
         Fill(g,Edge,Split,0,1,BottomY);
         Fill(g,Edge,0,BottomY-1,ClientSize.Width,1);
@@ -396,8 +399,11 @@ internal sealed partial class OrbitalsPC {
             if((p.Y<35||p.X<Split&&p.Y<BottomY) && !CatAt(p)) m.Result=(IntPtr)2;
         }
     }
+    // The local snapshot renderer must never take keyboard focus. Normal
+    // launcher windows retain the standard Windows activation behaviour.
+    protected override bool ShowWithoutActivation { get { return preview || base.ShowWithoutActivation; } }
     protected override CreateParams CreateParams {
-        get { var p=base.CreateParams; p.Style|=0x20000; return p; }
+        get { var p=base.CreateParams; p.Style|=0x20000; if(preview)p.ExStyle|=0x08000000; return p; }
     }
     protected override void Dispose(bool disposing) {
         if(disposing) {
@@ -1007,7 +1013,7 @@ internal sealed partial class OrbitalsPC {
         padXbox=new ThemeCheck {Text="Только Xbox (XInput)",Bounds=new Rectangle(3,150,201,34),ForeColor=Pale,BackColor=Ink};
         padPage.Controls.Add(padXbox);
         TextAt(padPage,"Если Xbox не вибрирует в игре",208,150,248,34,14,Muted).TextAlign=ContentAlignment.MiddleLeft;
-        tips.SetToolTip(padVibration,"Этот же переключатель доступен в игре по F10. При силе 0 % вибрации нет.");
+        tips.SetToolTip(padVibration,"Этот же переключатель доступен в игре по F1. При силе 0 % вибрации нет.");
         tips.SetToolTip(padXbox,"Игра будет видеть только контроллеры XInput. На навигацию по лаунчеру это не влияет.");
         padHint=TextAt(padPage,"",0,186,AreaW,30,14,Muted);
         padHint.TextAlign=ContentAlignment.MiddleLeft;
@@ -1035,7 +1041,7 @@ internal sealed partial class OrbitalsPC {
         xboxPulse.Stop();
         rumblePercent.Enabled=padVibration.Checked;
         padTest.Enabled=padVibration.Checked && rumblePercent.Value>0;
-        padHint.Text=!padVibration.Checked?"Вибрация выключена. Включите здесь или в игре по F10.":
+        padHint.Text=!padVibration.Checked?"Вибрация выключена. Включите здесь или в игре по F1.":
             rumblePercent.Value==0?"При 0 % вибрация отключена. Увеличьте силу для проверки.":
             padXbox.Checked?"Для проверки оставьте подключённым один геймпад Xbox.":
             "F8  ·  Сравнить отклонение стиков до и после фильтра.";

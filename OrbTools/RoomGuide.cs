@@ -22,15 +22,21 @@ internal sealed partial class OrbitalsPC {
         return b;
     }
     const string RoomPrivacy="Напарник и узел связи n0 видят ваш IP.\nРоутер может временно открыть порт через UPnP.";
+    // Only the text shown by the launcher. Every transport uses the same in-game sequence.
+    const string OrbitalsControlStep="Игра сразу откроет выбор управления.";
+    static string OrbitalsNetworkHint(bool host) {
+        return OrbitalsControlStep+"\nВыберите разных героев и подтвердите готовность.\n"+
+            (host?"Когда оба готовы, запустите уровень.":"Дождитесь, пока ведущий запустит уровень.");
+    }
     void BuildRoomScreens() {
         BuildRoomFooter();
         roomStart=new Panel {Bounds=home.ClientRectangle,BackColor=Ink,Visible=false};
         codePane=new Panel {Bounds=home.ClientRectangle,BackColor=Ink,Visible=false};
         home.Controls.Add(roomStart);home.Controls.Add(codePane);
-        TextAt(roomStart,"Вдвоём на разных ПК",0,0,AreaW,29,17,Lilac,true);
-        hostRoom=RouteCard(roomStart,"Создать комнату","Я приглашу напарника",43,"host",true,
+        TextAt(roomStart,OrbitalsControlStep,0,0,AreaW,29,17,Lilac,true);
+        hostRoom=RouteCard(roomStart,"Создать комнату","Отправлю код и запущу уровень",43,"host",true,
             delegate { if(!preview && roomStart.Visible && !working){roomNet.Checked=true;Run("web-host");} });
-        joinRoom=RouteCard(roomStart,"Войти по коду","У меня есть приглашение",138,"join",false,()=>EnterRoom());
+        joinRoom=RouteCard(roomStart,"Войти по коду","Введу код и выберу героя",138,"join",false,()=>EnterRoom());
         TextAt(roomStart,RoomPrivacy,0,245,AreaW,61,15,Muted);
         roomStart.Paint+=delegate(object s,PaintEventArgs e){Fill(e.Graphics,Edge,0,313,AreaW,1);};
         Btn(roomStart,"К игре",0,342,153,49,PanelColor,Home,"back");
@@ -96,7 +102,7 @@ internal sealed partial class OrbitalsPC {
         codePane.BringToFront();
         title.Text=fromDiscord?"Вход из Discord":"Войти по коду";
         codeIntro.Text=fromDiscord?"Получено приглашение в Orbitals. Подключайтесь,\nтолько если вы знаете ведущего.":
-            "Скопируйте код из сообщения напарника.\nСпособ подключения определится автоматически.";
+            "Вставьте код ведущего. Способ выберет лаунчер.\n"+OrbitalsControlStep;
         viaDiscord=fromDiscord;
         discordCard.Visible=fromDiscord;
         codeCaption.Visible=roomCode.Visible=roomPaste.Visible=!fromDiscord;
@@ -332,7 +338,7 @@ internal sealed partial class OrbitalsPC {
             sheetNote.Text="После проверки сверьте шесть цифр по голосовой связи.";
         } else if(phase=="digits") {
             title.Text="Сверьте цифры";
-            hint.Text="Сравните шесть цифр голосом. Если они разные,\nотмените подключение и создайте новую комнату.";
+            hint.Text="Сверьте шесть цифр голосом. Если они разные,\nотмените подключение и создайте новую комнату.\n"+OrbitalsControlStep;
             sheetStep.Text=VerificationStep;
             sheetTime.Text=host?"Вы ведущий":"Вы напарник";
             sheetMain.Text=pair.Text.Length==6?pair.Text.Insert(3,"  "):pair.Text;
@@ -340,7 +346,7 @@ internal sealed partial class OrbitalsPC {
             if(host)sheetNote.SetBounds(0,213,AreaW,64);
             sheetNote.Text=roomWarning?"Сборки или моды различаются. Сверьте изменения с напарником перед запуском.":
                 VirtualRoom?"После сверки каждый подтверждает запрос Windows на своём ПК.":
-                host?"Только вы подтверждаете совпадение. Затем проверим связь.":"Назовите цифры ведущему. Дождитесь, пока он подтвердит совпадение и начнётся проверка связи.";
+                host?"Если цифры совпали, подтвердите вход.\nПосле выбора героев вы запустите уровень.":"Назовите цифры ведущему. Он подтвердит вход.\nПосле выбора героев дождитесь начала игры.";
             if(roomWarning)sheetNote.ForeColor=Gold;
             if(cancel.Visible)cancel.Select();
         } else if(phase=="check"){
@@ -350,14 +356,15 @@ internal sealed partial class OrbitalsPC {
                 host?"Вы подтвердили совпадение. Проверяю связь с напарником.":"Ведущий подтвердил совпадение. Проверяю связь с ведущим.";
             sheetStep.Text=VerificationStep;
             sheetMain.Text="Проверяем связь…";
-            sheetNote.Text="Игра запустится автоматически. Не закрывайте лаунчер.";
+            sheetNote.Text="Игра запустится сама. Не закрывайте лаунчер.\nВыбирать режим игры не нужно.";
         } else if(phase=="start"){
             title.Text="Запуск Orbitals";
-            hint.Text="Дождитесь стартового экрана на обоих ПК. Нажмите пробел и выберите локальную игру на каждом ПК.";
+            hint.Text=OrbitalsNetworkHint(host);
             sheetStep.Text="3 из 3   ·   Старт игры";
-            sheetMain.Text="Выберите Play Local";
+            sheetTime.Text=host?"Вы ведущий":"Вы напарник";
+            sheetMain.Text="Вы в одной комнате";
             roomLog.Width=cancel.Visible?248:AreaW;
-            sheetNote.Text="После подключения выберите разных персонажей.\nУровень запускает ведущий.";
+            sheetNote.Text="Для связи с напарником оставьте лаунчер открытым.";
         } else {
             title.Text=host?"Создание комнаты":"Вход в комнату";
             hint.Text=host?"Подготавливаю одно приглашение для двоих.":"Проверяю связь с ведущим. Новый код не нужен.";

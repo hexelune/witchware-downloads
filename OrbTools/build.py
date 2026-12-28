@@ -13,7 +13,7 @@ TOOLS = BASE / "OrbTools"
 KIT = BASE / "Liftoff-Dev"
 REV = "14ef48e6addbe94bae40d94cbd8b6317398f0689"
 # Use a reviewed source tree. No working-directory scans or staged files.
-EXTRA_SOURCES = {"runtime/nvn/vk/vk_sequence.inc", "runtime/nvn/vk/vk_multi.inc",
+EXTRA_SOURCES = {"runtime/atelier_keys.inc", "runtime/atelier_panel.inc", "runtime/nvn/vk/vk_sequence.inc", "runtime/nvn/vk/vk_multi.inc",
                  "runtime/nvn/vk/vk_tex_worker.inc"}
 OMIT = (".github/*", "docs/images/*", "README.md")  # upstream screenshot gallery
 SOURCES = ("maintenance.py", "Service.cs", "level.py", "six_levels.py", "build.py", "build_qhd.py", "bridge.py", "fps.py", "OrbitalsPC.cs", "README-RU.txt",
@@ -21,7 +21,7 @@ SOURCES = ("maintenance.py", "Service.cs", "level.py", "six_levels.py", "build.p
            "art/discord/witchware.ico", "art/discord/witchware.png", "art/orbitals-cover.png", "art/guide.bgra",
            "Atmosphere.cs", "WitchPixels.cs", "AtelierInput.cs", "Adventures.cs", "ReleaseDesk.cs", "CompactUpdate.cs", "SelfUpdate.cs", "DesktopShortcut.cs", "GameLocations.cs", "relocate.py",
            "Uninstall.cs", "uninstall.py", "nup_choice.py", "mods.py", "ModDesk.cs", "SaveDesk.cs",
-           "PadDrawing.cs", "Keycaps.cs", "art/desktop.bgra", "pad_art.py", "art/xbox_l.bgra", "art/xbox_r.bgra",
+           "PadDrawing.cs", "Keycaps.cs", "art/atelier.bgra", "art/desktop.bgra", "pad_art.py", "art/xbox_l.bgra", "art/xbox_r.bgra",
            "kit-files.txt", "app.manifest", "test_pair.py", "check.py", "presence.py", "chapters.py", "game_status.py", "game_health.py", "effects.py",
            "incident_scan.py", "incident_network.py", "incident_store.py", "incident_watch.py",
            "DiscordLaunch.cs", "RoomGuide.cs", "virtual_lan.py", "VirtualLanHost.cs", "VirtualLanPackets.cs", "VirtualLanAdapter.cs", "redist/LICENSE-wintun.txt",
@@ -167,7 +167,7 @@ def main():
                 "runtime/nvn/gfx/nvn_dirty.h", "runtime/nvn/gfx/nvn_dirty.c", "runtime/nvn/gfx/nvn_texio.c",
                 "runtime/nvn/s2tex/s2tex.c", "runtime/nvn/hle_nvn.c",
                 "runtime/gamepad_win32.h", "runtime/gamepad_win32.c",
-                "runtime/backend_win32.c", "runtime/orbitals_buttons.h", "runtime/orbitals_buttons.c",
+                "runtime/atelier_keys.inc", "runtime/atelier_panel.inc", "runtime/backend_win32.c", "runtime/orbitals_buttons.h", "runtime/orbitals_buttons.c",
                 "runtime/orbitals_buttons_internal.h", "runtime/nvn/vk/vk_tex.c", "runtime/nvn/vk/vk_tex.h",
                 "runtime/nvn/vk/gfx_vk.c", "runtime/nvn/vk/vk_mem.c", "runtime/nvn/vk/vk_mem.h", "runtime/nvn/vk/vk_replay.c", "docs/BUTTON_LAYOUT.md"}:
             raise SystemExit("Expected Liftoff-Dev " + REV + " plus the Windows compatibility changes.")
@@ -236,10 +236,13 @@ def main():
             write_components(z, TOOLS, room)
             start, length = write_components(z, TOOLS, {k:v for k,v in COMPONENTS.items() if k not in room})
         finish_kit(archive, start, length)
-        output = BASE / "Hex3lune's Witchware.exe"
-        ico = TOOLS / "art/discord/witchware.ico"
         examples = Path(temp) / "Activities.tsv"
         activity_data(examples)
+        compile_launcher(compiler,archive,examples,BASE / "Hex3lune's Witchware.exe")
+
+def compile_launcher(compiler,archive,examples,output,repack=True):
+        assets=BASE/'components'
+        ico = TOOLS / "art/discord/witchware.ico"
         command = [compiler, "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
                         "/codepage:65001", "/out:" + str(output), "/win32icon:" + str(ico),
                         "/win32manifest:" + str(TOOLS / "app.manifest"),
@@ -257,9 +260,16 @@ def main():
                         str(TOOLS / "Atmosphere.cs"), str(TOOLS / "WitchPixels.cs"), str(TOOLS / "AtelierInput.cs"),
                         str(TOOLS / "ReleaseDesk.cs"),str(TOOLS / "CompactUpdate.cs"),str(TOOLS / "SelfUpdate.cs"),str(TOOLS / "DesktopShortcut.cs"),str(TOOLS / "GameLocations.cs"),str(TOOLS / "Adventures.cs"), str(TOOLS / "InputProfiles.cs"),str(TOOLS / "ControlsDesk.cs"),str(TOOLS / "BindingDesk.cs"),str(TOOLS / "GameOptions.cs"),
                         str(TOOLS / "Uninstall.cs"),str(TOOLS / "ModDesk.cs"),str(TOOLS / "SaveDesk.cs")]
+        command += ['/resource:'+str(TOOLS/'ArmyOfTwo.files')+',ArmyOfTwo.files']+['/resource:'+str(assets/name)+','+name for name in ('ArmyRuntime.files','ArmyRuntime.zip')] + [
+            "/resource:" + str(assets/"ArmyCover.jpg") + ",ArmyCover.jpg",
+            "/resource:" + str(assets/"ArmyLogo.png") + ",ArmyLogo.png",
+            "/resource:" + str(assets/"ArmyOfTwo.ico") + ",ArmyOfTwo.ico",
+            *(str(TOOLS/name) for name in ("ArmyInstall.cs","ArmyWork.cs","ArmyPlay.cs","ArmyDesk.cs","ArmySettings.cs","ArmyModes.cs","ArmyLanHost.cs","ArmyLanPackets.cs"))]
         subprocess.run(command,check=True)
         print(output, output.stat().st_size, hashlib.sha256(output.read_bytes()).hexdigest())
 
 
-if __name__ == "__main__":
-    main()
+
+if __name__=="__main__":
+    compiler=Path(os.environ["SystemRoot"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    compile_launcher(compiler,BASE/'components/Kit.zip',BASE/'components/Activities.tsv',BASE/"Hex3lune's Witchware.exe")

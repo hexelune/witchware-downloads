@@ -245,7 +245,7 @@ internal static class GameOptions {
         if (old.Resolution != values.Resolution) {
             main.Set("docked", 1, "Display");
             main.Set("display_resolution", values.Resolution, "Display");
-            // A fixed internal height in F10 takes precedence over Orbitals.ini.
+            // A fixed internal height in F1 takes precedence over Orbitals.ini.
             if (main.Number("scene_resolution", 0, 0, 1080) != 0) main.Set("scene_resolution", 0, "Graphics");
             if (pc.Number("scene_height", 0, 0, 1080) != 0) pc.Set("scene_height", 0);
         }

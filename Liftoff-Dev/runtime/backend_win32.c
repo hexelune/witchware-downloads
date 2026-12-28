@@ -2,7 +2,7 @@
    Licensed under the GNU Affero General Public License v3.0, see LICENSE.txt and NOTICE.txt.
    Forks and derived works have to keep the credit to SwitchRecomp by MZ Labs and the startup screen. */
 /* win32 backend: window, WGL, keyboard, XInput.
-   F1 help  F3 screenshot  F4 fps limit  F10 PC settings  F11 fullscreen. Esc does not quit (too easy to press by accident): close the window or Alt+F4 */
+   F1 WitchWare settings and help  F3 screenshot  F4 fps limit  F11 fullscreen. Esc does not quit (too easy to press by accident): close the window or Alt+F4 */
 #include "rt.h"
 #include "audio.h"
 #include "gamepad_win32.h"
@@ -28,10 +28,9 @@ static char g_script2[8192];
    renderer spent waiting for shaders being translated (g_swr_stall_ns), so a held stick moves a character as far in a first session as later */
 static char g_script_file[1024]; static u64 g_script_base_ms; static int g_script_steps;
 static HANDLE g_ready;
-static int g_portrait_window;
+static int g_portrait_window, g_offscreen_session;
 static volatile LONG g_mouse_mode, g_mouse_invert, g_mouse_dx, g_mouse_dy, g_mouse_buttons;
 static volatile LONG g_mouse_sensitivity=100; /* F1 scale, curved: 10% = 5x, 500% = 1250x */
-static int g_controls_open;
 static LONG g_settings_open;
 static int g_vibration=1;
 static int settings_open(void){ return __atomic_load_n(&g_settings_open,__ATOMIC_ACQUIRE)!=0; }
@@ -39,7 +38,7 @@ static u64 g_mouse_time;
 static i32 g_mouse_rx, g_mouse_ry;
 static void mouse_capture(void){
   if(g_portrait_window) return;
-  int active=g_mouse_mode && !g_controls_open && !settings_open() && GetForegroundWindow()==g_hwnd && !IsIconic(g_hwnd);
+  int active=g_mouse_mode && !settings_open() && GetForegroundWindow()==g_hwnd && !IsIconic(g_hwnd);
   if(active){ RECT r; GetClientRect(g_hwnd,&r); MapWindowPoints(g_hwnd,NULL,(POINT*)&r,2); ClipCursor(&r); }
   else ClipCursor(NULL);
   InterlockedExchange(&g_mouse_dx,0); InterlockedExchange(&g_mouse_dy,0);
@@ -179,6 +178,7 @@ void win_fatal_box(const char* msg){
 }
 
 static void set_fullscreen(int on){
+  if(g_offscreen_session)return;
   DWORD st=GetWindowLong(g_hwnd,GWL_STYLE);
   if(on && !g_fullscreen){
     MONITORINFO mi={sizeof mi};
@@ -232,138 +232,8 @@ volatile int g_rec_toggle;
 
 void backend_rec_state(int on){ if(g_hwnd) PostMessageA(g_hwnd,WM_APP+8,(WPARAM)on,0); }
 
-/* F1: controls and the mouse/audio options, drawn like the recompiler's settings page (same colors and layout: light
-   gray page, rows with the value in cyan, cyan frame on the selected row, button hints at the bottom). the options
-   get saved in the game's ini */
-#define CW_W 760
-#define CW_H 620
-#define CW_ROW 40
-#define CW_LIST_Y 84
-enum { CW_GAME_ROWS=4, CW_SCENE_ROW=4 };
-static const int cw_scene_heights[]={0,540,720,900,1080};
-static int cw_rows(void){ return CW_GAME_ROWS+orbitals_scene_available(); }
-static const char* inversion_names[]={"Normal", "Left / right inverted", "Up / down inverted", "Both inverted"};
-static const char* const cw_keys[]={"D-Pad","Left stick","Right stick","A  B  X  Y","L  R  ZL  ZR","+  -","L3  R3"};
-static void key_caption(char* dst,size_t space,unsigned v){
-  const char* s=v==VK_TAB?"Tab":v==VK_BACK?"Back":v==VK_CONTROL?"Ctrl":v==VK_SHIFT?"Shift":
-    v==VK_RETURN?"Enter":v==VK_SPACE?"Space":v==VK_ESCAPE?"Esc":v==VK_LEFT?"Left":v==VK_UP?"Up":
-    v==VK_RIGHT?"Right":v==VK_DOWN?"Down":NULL;
-  if(s)snprintf(dst,space,"%s",s);else snprintf(dst,space,"%c",v);
-}
-static void control_row(int row,char* dst,size_t cap){
-  static const int order[][4]={{12,13,14,15},{17,16,19,18},{21,20,23,22},{0,1,2,3},{6,7,8,9},{10,11},{4,5}};
-  dst[0]=0;
-  for(int j=0;j<(row<5?4:2);j++){
-    char label[10]; key_caption(label,sizeof label,bindings[order[row][j]]);
-    size_t n=strlen(dst);
-    if(n<cap)snprintf(dst+n,cap-n,"%s%s",j?"  ":"",label);
-  }
-}
-static const char* const cw_fkeys[][2]={
-  {"F1","This page"}, {"F3","Screenshot"}, {"F4","FPS limit on/off"}, {"F2","Capture / release mouse"},
-  {"F7","Record video"}, {"F8","Full resolution capture"}, {"F11","Fullscreen"}, {"Alt+F4","Quit the game"}};
-static int cw_sel;
-static HFONT cw_font(int px, int weight){ return CreateFontA(-px,0,0,0,weight,0,0,0,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,"Segoe UI"); }
-static void cw_value(int i, char* o, size_t n){
-  switch(i){
-    case 0: if(g_mouse_mode) snprintf(o,n,"Mouse");else control_row(2,o,n); break;
-    case 1: snprintf(o,n,"%s",inversion_names[g_mouse_invert&3]); break;
-    case 2: snprintf(o,n,"%s%ld%%%s",g_mouse_sensitivity>10?"<  ":"",g_mouse_sensitivity,g_mouse_sensitivity<500?"  >":""); break;
-    case CW_SCENE_ROW: {
-      int height=orbitals_scene_requested();
-      if(height) snprintf(o,n,"<  %dp  >",height);
-      else snprintf(o,n,"<  Launch setting  >");
-      break; }
-    default: snprintf(o,n,"%s",g_opt_audio_slowdown?"On":"Off"); } }
-static void cw_change(int i, int dir){
-  extern void ini_set(const char*,const char*); char value[8];
-  if(i==0){ g_mouse_mode=!g_mouse_mode; snprintf(value,sizeof value,"%ld",g_mouse_mode); ini_set("mouse_right_stick",value); }
-  else if(i==1){ g_mouse_invert=(g_mouse_invert+(dir<0?3:1))&3; snprintf(value,sizeof value,"%ld",g_mouse_invert); ini_set("mouse_invert",value); }
-  else if(i==2){ LONG n= dir==0? 100 : g_mouse_sensitivity+dir*10; if(n<10) n=10; if(n>500) n=500; g_mouse_sensitivity=n;
-    snprintf(value,sizeof value,"%.2f",n/100.0); ini_set("mouse_sensitivity",value); }
-  else if(i==CW_SCENE_ROW){
-    int current=orbitals_scene_requested();
-    int count=sizeof cw_scene_heights/sizeof *cw_scene_heights, index=0;
-    for(int k=1;k<count;k++) if(cw_scene_heights[k]==current){ index=k; break; }
-    orbitals_scene_request(cw_scene_heights[(index+(dir<0?count-1:1))%count]);
-  }
-  else { g_opt_audio_slowdown=!g_opt_audio_slowdown; ini_set("audio_slowdown",g_opt_audio_slowdown?"1":"0"); } }
-static void cw_rect(HDC dc, int x, int y, int w, int h, COLORREF c){ RECT r={x,y,x+w,y+h}; HBRUSH b=CreateSolidBrush(c); FillRect(dc,&r,b); DeleteObject(b); }
-static void cw_text(HDC dc, HFONT f, const char* t, int x, int y, int w, int h, UINT fmt, COLORREF c){
-  RECT r={x,y,x+w,y+h}; SelectObject(dc,f); SetTextColor(dc,c); DrawTextA(dc,t,-1,&r,fmt|DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX); }
-/* a round button hint like the recompiler's bottom bar: dark circle with the letter, then the action */
-static int cw_hint(HDC dc, HFONT fl, HFONT ft, int right, int y, const char* key, const char* what){
-  SIZE sz; SelectObject(dc,ft); GetTextExtentPoint32A(dc,what,(int)strlen(what),&sz);
-  int x=right-sz.cx; cw_text(dc,ft,what,x,y-16,sz.cx+2,32,DT_LEFT,RGB(45,45,45));
-  HBRUSH b=CreateSolidBrush(RGB(45,45,45)); HPEN pn=(HPEN)GetStockObject(NULL_PEN); SelectObject(dc,b); SelectObject(dc,pn);
-  int cx=x-24; Ellipse(dc,cx-14,y-14,cx+15,y+15); DeleteObject(b);
-  cw_text(dc,fl,key,cx-14,y-15,29,29,DT_CENTER,RGB(255,255,255));
-  return cx-30; }
-static void cw_paint(HWND h){
-  PAINTSTRUCT ps; HDC wdc=BeginPaint(h,&ps);
-  HDC dc=CreateCompatibleDC(wdc); HBITMAP bm=CreateCompatibleBitmap(wdc,CW_W,CW_H); HGDIOBJ obm=SelectObject(dc,bm);
-  SetBkMode(dc,TRANSPARENT);
-  HFONT fh=cw_font(30,FW_NORMAL), fb=cw_font(21,FW_NORMAL), fs=cw_font(17,FW_NORMAL), fk=cw_font(16,FW_SEMIBOLD);
-  const COLORREF bg=RGB(235,235,235), text=RGB(45,45,45), dim=RGB(130,130,130), accent=RGB(8,175,200), sep=RGB(205,205,205);
-  cw_rect(dc,0,0,CW_W,CW_H,bg);
-  cw_text(dc,fh,"Controls",40,18,500,48,DT_LEFT,text);
-  cw_rect(dc,20,66,CW_W-40,1,text);
-  static const char* const names[]={"Right stick","Mouse direction","Mouse sensitivity","Smooth audio slowdown","3D resolution (this session)"};
-  int rows=cw_rows();
-  for(int i=0;i<rows;i++){ int y=CW_LIST_Y+i*CW_ROW; char v[64]; cw_value(i,v,sizeof v);
-    if(i) cw_rect(dc,40,y,CW_W-80,1,sep);
-    cw_text(dc,fb,names[i],64,y,360,CW_ROW,DT_LEFT,text);
-    cw_text(dc,fb,v,CW_W-380,y,316,CW_ROW,DT_RIGHT,accent); }
-  { /* the selected row: cyan frame with round corners, like the recompiler's cursor */
-    int y=CW_LIST_Y+cw_sel*CW_ROW; HPEN pn=CreatePen(PS_SOLID,4,accent); SelectObject(dc,pn); SelectObject(dc,GetStockObject(NULL_BRUSH));
-    RoundRect(dc,38,y-1,CW_W-38,y+CW_ROW+2,10,10); DeleteObject(pn); }
-  int ky=CW_LIST_Y+rows*CW_ROW+18;
-  cw_text(dc,fs,"KEYBOARD",64,ky,300,24,DT_LEFT,dim); cw_text(dc,fs,"KEYS",410,ky,300,24,DT_LEFT,dim);
-  for(int i=0;i<7;i++){ int y=ky+24+i*26;
-    char caption[64]; control_row(i,caption,sizeof caption);
-    cw_text(dc,fs,cw_keys[i],64,y,106,28,DT_LEFT,text); cw_text(dc,fs,caption,170,y,222,28,DT_LEFT,accent); }
-  for(int i=0;i<8;i++){ int y=ky+24+i*26;
-    cw_text(dc,fs,cw_fkeys[i][0],410,y,50,28,DT_LEFT,accent); cw_text(dc,fs,cw_fkeys[i][1],460,y,260,28,DT_LEFT,text); }
-  cw_rect(dc,30,CW_H-60,CW_W-60,1,text);
-  int x=cw_hint(dc,fk,fb,CW_W-40,CW_H-30,"A","Change");
-  cw_hint(dc,fk,fb,x-20,CW_H-30,"B","Back");
-  cw_text(dc,fs,"Esc or F1: back to the game",40,CW_H-46,300,32,DT_LEFT,dim);
-  BitBlt(wdc,0,0,CW_W,CW_H,dc,0,0,SRCCOPY);
-  DeleteObject(fh); DeleteObject(fb); DeleteObject(fs); DeleteObject(fk);
-  SelectObject(dc,obm); DeleteObject(bm); DeleteDC(dc); EndPaint(h,&ps); }
-static LRESULT CALLBACK controls_proc(HWND h,UINT m,WPARAM w,LPARAM l){
-  switch(m){
-    case WM_ERASEBKGND: return 1;
-    case WM_PAINT: cw_paint(h); return 0;
-    case WM_KEYDOWN:
-      if(w==VK_ESCAPE || w==VK_F1 || w==VK_BACK || w=='Z'){ DestroyWindow(h); return 0; }
-      if(w==VK_UP || w=='W'){ if(cw_sel>0) cw_sel--; }
-      else if(w==VK_DOWN || w=='S'){ if(cw_sel<cw_rows()-1) cw_sel++; }
-      else if(w==VK_LEFT || w=='A') cw_change(cw_sel,-1);
-      else if(w==VK_RIGHT || w=='D' || w==VK_RETURN || w==VK_SPACE || w=='X') cw_change(cw_sel,+1);
-      else if(w=='R' && cw_sel==2) cw_change(2,0);
-      InvalidateRect(h,NULL,FALSE); return 0;
-    case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: {
-      int x=(short)LOWORD(l), y=(short)HIWORD(l), i=(y-CW_LIST_Y)/CW_ROW;
-      if(y>=CW_LIST_Y && i>=0 && i<cw_rows() && x>=38 && x<CW_W-38){
-        if(i!=cw_sel){ cw_sel=i; InvalidateRect(h,NULL,FALSE); }
-        /* Arrow rows also accept clicking either side of the value. */
-        if(m!=WM_MOUSEMOVE){ cw_change(i, m==WM_RBUTTONDOWN || (i==2 && x<CW_W/2) || (i==CW_SCENE_ROW && x<CW_W-200)? -1 : +1); InvalidateRect(h,NULL,FALSE); } }
-      else if(m==WM_LBUTTONDOWN && y>CW_H-60) DestroyWindow(h);
-      return 0; }
-    case WM_CLOSE: DestroyWindow(h); return 0; }
-  return DefWindowProcA(h,m,w,l); }
-static void show_controls(void){
-  int fs=g_fullscreen; g_controls_open=1; release_keys(); mouse_capture(); if(fs) set_fullscreen(0);
-  HINSTANCE hi=GetModuleHandle(NULL); WNDCLASSA wc={0}; wc.lpfnWndProc=controls_proc; wc.hInstance=hi;
-  wc.hCursor=LoadCursor(NULL,IDC_ARROW); wc.hbrBackground=NULL; wc.lpszClassName="SwitchRecompControls"; RegisterClassA(&wc);
-  RECT parent; GetWindowRect(g_hwnd,&parent); RECT r={0,0,CW_W,CW_H}; AdjustWindowRect(&r,WS_CAPTION|WS_SYSMENU,FALSE);
-  int ww=r.right-r.left, wh=r.bottom-r.top, x=(parent.left+parent.right-ww)/2, y=(parent.top+parent.bottom-wh)/2; if(x<0) x=0; if(y<0) y=0;
-  HWND h=CreateWindowA(wc.lpszClassName,"SwitchRecomp - Controls",WS_CAPTION|WS_SYSMENU,x,y,ww,wh,g_hwnd,NULL,hi,NULL);
-  EnableWindow(g_hwnd,FALSE); ShowWindow(h,SW_SHOW); SetFocus(h);
-  MSG msg; while(IsWindow(h) && GetMessageA(&msg,NULL,0,0)>0){ TranslateMessage(&msg); DispatchMessageA(&msg); }
-  EnableWindow(g_hwnd,TRUE); SetForegroundWindow(g_hwnd); if(fs) set_fullscreen(1); g_controls_open=0; release_keys(); mouse_capture();
-}
+/* F1 and F10 share one child panel. No change of display mode to open help. */
+#include "atelier_keys.inc"
 #include "settings_win32.inc"
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l){
@@ -391,6 +261,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l){
   case WM_SIZE: mouse_capture(); g_ww=LOWORD(l); g_wh=HIWORD(l); if(g_ww<1) g_ww=1; if(g_wh<1) g_wh=1; { extern void nvn_window_resized(int,int); nvn_window_resized(g_ww,g_wh); } settings_position(); return 0;
   case WM_SYSCOMMAND: if((w&0xfff0)==SETTINGS_MENU){ settings_toggle(); return 0; } break;
   case SETTINGS_MESSAGE:
+    if(l)settings_input_device((WinPadKind)l);
     if(!w) settings_toggle();
     else if(w==SETTINGS_FROM_GAME){
       if(!settings_window){
@@ -406,10 +277,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l){
     /* a held key auto repeats (bit 30), the one shot actions below only fire on the first press or holding F7
        would start and stop the recording every frame */
     if((l&(1<<30)) && (w==VK_ESCAPE||w==VK_F1||w==VK_F2||w==VK_F3||w==VK_F4||w==VK_F5||w==VK_F7||w==VK_F8||w==VK_F10||w==VK_F11)) return 0;
-    if(settings_window){ settings_key(w); return 0; }
-    if(w==VK_F10){ settings_toggle(); return 0; }
+    if(settings_window){ settings_input_device(WIN_PAD_KEYBOARD); settings_key(w); return 0; }
+    if(w==VK_F1 || w==VK_F10){ settings_input_device(WIN_PAD_KEYBOARD); settings_toggle(); return 0; }
     if(w==VK_F11){ set_fullscreen(!g_fullscreen); return 0; }
-    if(w==VK_F1){ show_controls(); return 0; }
     if(w==VK_F2){ g_mouse_mode=!g_mouse_mode; mouse_capture(); return 0; }
     if(w==VK_F3){ g_shot_req=1; return 0; }
     if(w==VK_F6 && !(l&(1<<30))){ extern int swr_trace_request(void); if(swr_trace_request()) return 0; }
@@ -425,7 +295,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l){
   case WM_KILLFOCUS: release_keys(); if(!g_portrait_window) ClipCursor(NULL); InterlockedExchange(&g_mouse_dx,0); InterlockedExchange(&g_mouse_dy,0); InterlockedExchange(&g_mouse_buttons,0); return 0;
   case WM_INPUT: {
     RAWINPUT raw; UINT size=sizeof raw;
-    if(g_mouse_mode && !g_controls_open && !settings_open() && GetForegroundWindow()==h && GetRawInputData((HRAWINPUT)l,RID_INPUT,&raw,&size,sizeof(RAWINPUTHEADER))==sizeof raw && raw.header.dwType==RIM_TYPEMOUSE){
+    if(g_mouse_mode && !settings_open() && GetForegroundWindow()==h && GetRawInputData((HRAWINPUT)l,RID_INPUT,&raw,&size,sizeof(RAWINPUTHEADER))==sizeof raw && raw.header.dwType==RIM_TYPEMOUSE){
       if(!(raw.data.mouse.usFlags&MOUSE_MOVE_ABSOLUTE)){
         InterlockedExchangeAdd(&g_mouse_dx,raw.data.mouse.lLastX); InterlockedExchangeAdd(&g_mouse_dy,raw.data.mouse.lLastY);
       }
@@ -434,7 +304,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l){
   }
   case WM_APP+8: { char t[300]; if(w) snprintf(t,sizeof t,"%s  |  RECORDING (F7 to stop)",g_title); else snprintf(t,sizeof t,"%s  |  Video saved in the recordings folder",g_title); SetWindowTextA(h,t); return 0; }
   case WM_APP+7: { char t[160]; if(w) snprintf(t,sizeof t,"%s  |  LSFG ON x%d (frame generation)",g_title,(int)l); else snprintf(t,sizeof t,"%s  |  LSFG standby",g_title); SetWindowTextA(h,t); return 0; }
-  case WM_SETCURSOR: if(!settings_window && (g_fullscreen || (g_mouse_mode && !g_controls_open && GetForegroundWindow()==h)) && LOWORD(l)==HTCLIENT){ SetCursor(NULL); return TRUE; } break;
+  case WM_SETCURSOR: if(!settings_window && (g_fullscreen || (g_mouse_mode && GetForegroundWindow()==h)) && LOWORD(l)==HTCLIENT){ SetCursor(NULL); return TRUE; } break;
   }
   return DefWindowProcA(h,m,w,l);
 }
@@ -493,14 +363,16 @@ static void win_thread(void* arg){ (void)arg;
   g_hwnd=CreateWindowExA(0,"SwitchRecompWnd",g_title,style,x,y,width,height,NULL,NULL,hi,NULL);
   if(!g_hwnd){ SetEvent(g_ready); return; }
   HMENU system=GetSystemMenu(g_hwnd,FALSE);
-  if(system) InsertMenuW(system,SC_CLOSE,MF_BYCOMMAND|MF_STRING,SETTINGS_MENU,L"Настройки ПК\tF10");
-  RAWINPUTDEVICE rid={1,2,0,g_hwnd}; RegisterRawInputDevices(&rid,1,sizeof rid);
+  if(system) InsertMenuW(system,SC_CLOSE,MF_BYCOMMAND|MF_STRING,SETTINGS_MENU,L"WitchWare\tF1");
+  if(!g_offscreen_session){ RAWINPUTDEVICE rid={1,2,0,g_hwnd}; RegisterRawInputDevices(&rid,1,sizeof rid); }
   fps_counter_apply();
   g_hdc=GetDC(g_hwnd);
   PIXELFORMATDESCRIPTOR pfd={sizeof pfd,1,PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,PFD_TYPE_RGBA,32};
   pfd.cDepthBits=24; pfd.cStencilBits=8; pfd.iLayerType=PFD_MAIN_PLANE;
   SetPixelFormat(g_hdc,ChoosePixelFormat(g_hdc,&pfd),&pfd);
-  if(g_portrait_window){
+  if(g_offscreen_session){
+    LOG("window: offscreen, no audio or hardware input, visible=%d\n",IsWindowVisible(g_hwnd)!=0);
+  } else if(g_portrait_window){
     ShowWindow(g_hwnd,SW_SHOWNOACTIVATE);
     int visible=IsWindowVisible(g_hwnd)!=0, foreground=GetForegroundWindow()==g_hwnd;
     if(work.right>work.left){
@@ -606,16 +478,22 @@ static void publish_pad_kinds(const WinGamepad* devices, int kb2, int replay){
 
 void video_init(const char* title){
   settings_load();
-  snprintf(g_title,sizeof g_title,"%s  (F10 settings / F1 help)",title);   /* the SwitchRecomp credit stays on the startup screen and in README.md (NOTICE.txt) */
+  snprintf(g_title,sizeof g_title,"%s  |  WitchWare  [F1]",title);   /* the SwitchRecomp credit stays on the startup screen and in README.md (NOTICE.txt) */
   g_portrait_window=getenv("SWR_PORTRAIT_WINDOW")!=NULL;
+  // A local, explicitly muted render run. Never show or activate its window,
+  // register raw input, or start a controller backend in this mode.
+  const char *silent=getenv("WW_ORBITALS_QA_NO_WINDOW"),*mute=getenv("SWR_AUDIO_MUTE");
+  g_offscreen_session=silent && !strcmp(silent,"1") && mute && !strcmp(mute,"1") && !getenv("SWR_LAN_ROLE");
+  if(g_offscreen_session){g_portrait_window=1;g_want_fs=0;g_vibration=0;}
   /* The configured client size and the Vulkan surface use physical pixels. */
   typedef BOOL (WINAPI *SetDpiContext)(DPI_AWARENESS_CONTEXT);
   SetDpiContext dpi=(SetDpiContext)GetProcAddress(GetModuleHandleA("user32.dll"),"SetProcessDpiAwarenessContext");
   if(!dpi || !dpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) SetProcessDPIAware();
-  win_gamepads_init(); timeBeginPeriod(1);
+  if(!g_offscreen_session)win_gamepads_init();
+  timeBeginPeriod(1);
   LOG("gamepads: %s backend\n",win_gamepads_backend());
-  WinGamepad initial[WIN_GAMEPAD_SLOTS];
-  win_gamepads_poll(initial);
+  WinGamepad initial[WIN_GAMEPAD_SLOTS]={{0}};
+  if(!g_offscreen_session)win_gamepads_poll(initial);
   const char* role=getenv("SWR_LAN_ROLE");
   desktop_online=role && (!strcmp(role,"host") || !strcmp(role,"join"));
   publish_pad_kinds(initial,keyboard_on_p2(initial),0);
@@ -749,14 +627,14 @@ static void gyro_poll_devices(const WinGamepad* devices, int allowed){
 }
 static u32 last_ids[WIN_GAMEPAD_SLOTS];
 int backend_live_input(void){
-  return g_hwnd && !g_controls_open && !settings_open() && GetForegroundWindow()==g_hwnd &&
+  return g_hwnd && !settings_open() && GetForegroundWindow()==g_hwnd &&
          !g_input_rec && !g_replay && !g_script[0] && !g_script2[0] && !g_script_file[0];
 }
 /* The intermediate samples use the existing bindings. Reassignment,
    raw mouse deltas, panel repeats, rumble and sensors stay on the main tick. */
 static void video_poll_core(int refresh){
   if(g_script_file[0]) script_file_poll();
-  int foreground=GetForegroundWindow()==g_hwnd && !g_controls_open;
+  int foreground=!g_offscreen_session && GetForegroundWindow()==g_hwnd;
   int focused=foreground && !settings_open();
   u64 k=focused?keys_held:0, b=k&0xFFFFull;
   u64 desktop=k;
@@ -785,7 +663,8 @@ static void video_poll_core(int refresh){
     if(last_ids[0] || last_ids[1]) win_gamepads_refresh(devices);
     else memset(devices,0,sizeof devices);
     for(int i=0;i<WIN_GAMEPAD_SLOTS;i++) if(devices[i].id!=last_ids[i]) return;
-  }else win_gamepads_poll(devices);
+  }else if(g_offscreen_session)memset(devices,0,sizeof devices);
+  else win_gamepads_poll(devices);
   u64 scripted[WIN_GAMEPAD_SLOTS]={0}, elapsed=0;
   int have_script=g_script[0] || g_script2[0];
   if(have_script){

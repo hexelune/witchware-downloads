@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / 'OrbTools'))
 from build import COMPONENTS
 
 EXPECTED = {f'OrbTools/{name}': digest for name, digest in COMPONENTS.items() if not name.endswith('.cpp')}
-EXPECTED['Liftoff-Dev/bin/runtime_win64_win32.exe'] = '17cafc92e2f6ad5092cafa5fd812c3ded88448155985d62183cd44ce03baddda'
+EXPECTED['Liftoff-Dev/bin/runtime_win64_win32.exe'] = '6770fc2d18e6c31d764eba68e8376ee7fe855d4df9d03c011ecda46a3897b381'
 EXPECTED['Liftoff-Dev/tools/nxshader/xlate_bin/Gommon.dll'] = '1648a882b8986d660e8e0063445c41abb0641fe57edc49143af165c3f00f2bd7'
 EXPECTED['Liftoff-Dev/tools/nxshader/xlate_bin/Humanizer.dll'] = '2769ed8265b691a5482c72506ed274dc52446fa1641997a8c12c66f5b9263d39'
 EXPECTED['Liftoff-Dev/tools/nxshader/xlate_bin/Microsoft.IO.RecyclableMemoryStream.dll'] = '631a5fc41df9498d032c0655ebd0e1209430ccffbec55667d89c2566b338ccc0'
@@ -28,13 +28,13 @@ EXPECTED['OrbTools/art/xbox_l.bgra'] = '4b0368d2a75fdc601bfef4ab774873091ff2c061
 EXPECTED['OrbTools/art/xbox_r.bgra'] = '6fb0fc30821f9190d7bb35aa3f7163b62a787fb4515b3a5d94314849e832deb3'
 EXPECTED['OrbTools/art/desktop.bgra'] = '60cba9fb79b5bf93f84dfe95b680e311c201fed8c3b08432d856660ad93e3829'
 EXPECTED['OrbTools/art/guide.bgra'] = 'a49bb655e81d9591651bf2fd36f18700acf61fe04b321ea38b7894fb290698ba'
-KIT_SIZE = 258589897
-KIT_SHA = 'c9fbc2c0b5e618ab9ec4851a3a371f96b91c8970fd969c54e1f2c5819b245898'
+KIT_SIZE = 258868681
+KIT_SHA = 'c1bfa5afca7b3fe926d5a273c401d52060605eef4c00045274f8fb98b03462b1'
 
 
 def restore(executable):
     expected, name = (ROOT / 'SHA256SUMS.txt').read_text('ascii').strip().split()
-    if name != 'Witchware.exe' or executable.stat().st_size != 262351360:
+    if name != 'Witchware.exe' or executable.stat().st_size != 314401792:
         raise SystemExit('Use Witchware.exe from the release matching this checkout.')
     data = executable.read_bytes()
     if sha256(data).hexdigest() != expected:
@@ -44,8 +44,17 @@ def restore(executable):
     kit = data[offset:offset+KIT_SIZE]
     if sha256(kit).hexdigest() != KIT_SHA:
         raise SystemExit('Unexpected embedded archive.')
+    resources = {'Kit.zip': (722532, 258868681, 'c1bfa5afca7b3fe926d5a273c401d52060605eef4c00045274f8fb98b03462b1'), 'Activities.tsv': (262198708, 12029, '22b1067527c1eb9f8810710539051f80c61fb737c50479c66744f714298561e8'), 'ArmyRuntime.zip': (262467188, 49910283, 'f385b9db10404e6bf0cc9fa165ac6092a7f534edf883a2d49ee226b26802b240'), 'ArmyRuntime.files': (262462068, 5109, '441e1327cc40e89ded66c69e13adc90358c2a951554d7df125c92d942afaade8'), 'ArmyCover.jpg': (312377476, 745131, '9475fd00d4e702254fd099b063352e50eb3d1984a5727b11737e8da9f69df643'), 'ArmyLogo.png': (313122612, 513733, '0afab2da19bfb21dda2a0bb5c832c2fd210ae820e7c379b71d197d493f91d88a'), 'ArmyOfTwo.ico': (313636356, 229053, 'cb01f2a385ec96bac9b8241c87cea258361845108f5d52d2690a20ca79e5e6d7')}
+    for name,(offset,length,digest) in resources.items():
+        dst = ROOT/'components'/name
+        payload = data[offset:offset+length]
+        if sha256(payload).hexdigest()!=digest or dst.resolve()!=dst: raise ValueError(name)
+        dst.parent.mkdir(exist_ok=True)
+        if not dst.exists(): dst.write_bytes(payload)
+        if sha256(dst.read_bytes()).hexdigest()!=digest: raise ValueError(name)
     del data
     with zipfile.ZipFile(BytesIO(kit)) as archive:
+        EXPECTED['OrbTools/art/atelier.bgra'] = '175b7d66102c2960aaf2de6b1061e679b06718cb6b6140b63fa7f1de0daa06d5'
         for rel, digest in EXPECTED.items():
             dst = ROOT / rel
             payload = archive.read(rel)
